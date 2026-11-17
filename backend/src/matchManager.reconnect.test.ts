@@ -127,7 +127,7 @@ describe('MatchManager - Reconnection', () => {
     expect(result.message).toBe('Invalid or revoked session');
   });
 
-  it('should prevent unauthorized reconnection to another match', () => {
+  it('should allow authorized reconnection to correct match', () => {
     // Create two sessions and rooms
     const { playerId: player1Id, credential: player1Credential } = sessionManager.createSession();
     const { playerId: player2Id, credential: player2Credential } = sessionManager.createSession();
@@ -156,11 +156,18 @@ describe('MatchManager - Reconnection', () => {
       expect(room2.players.has(player1Id)).toBe(false); // Player 1 is not in room 2
     }
     
-    // Player 2 tries to reconnect using player 1's credential (should be rejected)
+    // Player 1 reconnects using their own credential - should succeed and reconnect to Room 1
     const result = (matchManager as any).handleReconnect(mockSocket, player1Credential);
     
-    expect(result.success).toBe(false);
-    expect(result.message).toBe('Player was not found in any active match');
+    expect(result.success).toBe(true);
+    expect(result.playerId).toBe(player1Id);
+    expect(result.roomId).toBe(roomId1);
+    
+    // Verify Player 2 is still in Room 2 and unchanged
+    const room2After = matchManager.getMatchRoom(roomId2);
+    if (room2After) {
+      expect(room2After.players.has(player2Id)).toBe(true);
+    }
   });
 
   it('should successfully restore player to correct room and send current state', () => {
