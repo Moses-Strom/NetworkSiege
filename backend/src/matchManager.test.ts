@@ -96,6 +96,58 @@ describe('MatchManager', () => {
     });
   });
 
+  describe('Socket.IO Room Joining Flow', () => {
+    it('should successfully join a room on first attempt via socket event', () => {
+      const roomId = 'socket-join-test';
+      
+      // Create an existing empty room
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for the player
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Simulate socket connection and event handling flow
+      const ioMock = createMockIo();
+      
+      // Initialize a MatchManager with the new ioMock
+      const matchManagerWithIoMock = new MatchManager(ioMock, sessionManager);
+      
+      // Get the registered 'connection' handler from the server
+      const connectionListeners = ioMock.listeners('connection');
+      expect(connectionListeners.length).toBe(1);
+      
+      // Create a mock socket with proper methods to capture event handlers
+      const mockSocket: any = {
+        on: jest.fn(),
+        join: jest.fn(),
+        emit: jest.fn()
+      };
+      
+      // Invoke the server's connection handler with our mock socket
+      // This is where listeners get registered on the socket
+      connectionListeners[0](mockSocket);
+      
+      // Now retrieve the 'joinRoom' handler that was registered on this specific socket
+      const joinRoomListeners = mockSocket.on.mock.calls.filter(call => call[0] === 'joinRoom');
+      expect(joinRoomListeners.length).toBe(1);
+      
+      // Call the actual socket event handler (this is what we're testing)
+      const mockData = { roomId, credential };
+      joinRoomListeners[0][1](mockData);
+      
+      // Verify the player successfully joined the room on their first attempt
+      const room = matchManagerWithIoMock.getMatchRoom(roomId);
+      expect(room).toBeDefined();
+      expect(room!.players.has(playerId)).toBe(true);
+      
+      // Verify socket joined correct Socket.IO room
+      expect(mockSocket.join).toHaveBeenCalledWith(roomId);
+      
+      // Ensure no error event was emitted (this verifies proper handling)
+      expect(mockSocket.emit.mock.calls.some(([event]: any[]) => event === 'error')).toBe(false);
+    });
+  });
+
   describe('Player Authorization', () => {
     it('should validate valid player authorization', () => {
       const roomId = 'auth-test-room';

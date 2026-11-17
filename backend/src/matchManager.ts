@@ -218,26 +218,19 @@ export class MatchManager {
       return { success: false, message: 'Invalid or revoked session' };
     }
     
-    // Check authorization to join room 
-    if (!validatePlayerAuthorization(credential, roomId, session.playerId, this.sessionManager)) {
-      return { success: false, message: 'Not authorized to join this room' };
-    }
-
-    // Add player to room
+    // Verify room exists
     let room = matchRooms.get(roomId);
     if (!room) {
-      room = {
-        players: new Set<string>(),
-        ownerPlayerId: session.playerId,
-        phase: 'lobby'
-      };
-      matchRooms.set(roomId, room);
+      return { success: false, message: 'Room does not exist' };
     }
     
-    room.players.add(session.playerId);
-    
-    // Join the socket.io room
-    socket.join(roomId);
+    // Verify room is in lobby phase (only players can join during lobby phase)
+    if (room.phase !== 'lobby') {
+      return { success: false, message: 'Cannot join room - match has already started or ended' };
+    }
+
+    // Add player to room using existing joinRoom method
+    this.joinRoom(socket, roomId, session.playerId, 'Guest Player');
     
     return { success: true, playerId: session.playerId };
   }
