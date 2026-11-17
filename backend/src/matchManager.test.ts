@@ -1,0 +1,299 @@
+import { MatchManager, validatePlayerAuthorization, checkActionAuthorization } from './matchManager';
+import { SessionManager } from './sessionManager';
+
+// Mock Socket.IO server for testing
+const mockSocket = {
+  emit: jest.fn(),
+  on: jest.fn(),
+  join: jest.fn()
+};
+
+// Create a proper mock io object that mimics Socket.IO Server behavior
+const createMockIo = () => {
+  const events: { [key: string]: ((...args: any[]) => void)[] } = {};
+  
+  return {
+    to: jest.fn().mockReturnThis(),
+    emit: jest.fn(),
+    on: (event: string, callback: (...args: any[]) => void) => {
+      if (!events[event]) events[event] = [];
+      events[event].push(callback);
+      return this;
+    },
+    listeners: (event: string) => {
+      return events[event] || [];
+    }
+  };
+};
+
+describe('MatchManager', () => {
+  let matchManager: MatchManager;
+  let sessionManager: SessionManager;
+
+  beforeEach(() => {
+    // Clear all rooms before each test to prevent state pollution
+    const { clearAllMatchRooms } = require('./matchManager');
+    clearAllMatchRooms();
+    
+    // Create fresh instances for each test 
+    sessionManager = new SessionManager();
+    const mockIo = createMockIo();
+    matchManager = new MatchManager(mockIo, sessionManager);
+  });
+
+  afterEach(() => {
+    // Clear all sessions after each test 
+    sessionManager.clearAllSessions();
+  });
+
+  it('should initialize correctly', () => {
+    expect(matchManager).toBeDefined();
+  });
+
+  describe('Room Creation', () => {
+    it('should create a new room successfully', () => {
+      const roomId = 'test-room-1';
+      matchManager.createRoom(roomId, {});
+      const room = matchManager.getMatchRoom(roomId);
+      expect(room).toBeDefined();
+      expect(room!.players.size).toBe(0);
+    });
+
+    it('should reject creation of duplicate rooms', () => {
+      const roomId = 'test-room-dup';
+      matchManager.createRoom(roomId, {});
+      expect(() => matchManager.createRoom(roomId, {})).toThrow(`Room ${roomId} already exists`);
+    });
+  });
+
+  describe('Joining Rooms', () => {
+    it('should allow a player to join an existing room', () => {
+      const roomId = 'join-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for the player
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Mock socket to simulate joinRoom event
+      const mockSocket: any = {
+        join: jest.fn(),
+        emit: jest.fn()
+      };
+      
+      matchManager.joinRoom(mockSocket, roomId, playerId, 'Test Player');
+      
+      const room = matchManager.getMatchRoom(roomId);
+      expect(room!.players.has(playerId)).toBe(true);
+    });
+
+    it('should reject joining a nonexistent room', () => {
+      const mockSocket: any = {
+        join: jest.fn(),
+        emit: jest.fn()
+      };
+      
+      expect(() => matchManager.joinRoom(mockSocket, 'nonexistent-room', 'player123', 'Test Player')).toThrow('Room nonexistent-room does not exist');
+    });
+  });
+
+  describe('Player Authorization', () => {
+    it('should validate valid player authorization', () => {
+      const roomId = 'auth-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for the player
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Mock socket to simulate joinRoom event
+      const mockSocket: any = {
+        join: jest.fn(),
+        emit: jest.fn()
+      };
+      
+      matchManager.joinRoom(mockSocket, roomId, playerId, 'Test Player');
+      
+      // Test authorization with valid session
+      const authResult = validatePlayerAuthorization(credential, roomId, playerId);
+      expect(authResult).not.toBeNull();
+      expect(authResult!.isValid).toBe(true);
+    });
+
+    it('should reject invalid session', () => {
+      const roomId = 'auth-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Test authorization with invalid credential
+      const authResult = validatePlayerAuthorization('invalid-credential', roomId, 'player123');
+      expect(authResult).toBeNull();
+    });
+
+    it('should reject player identity mismatch', () => {
+      const roomId = 'auth-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for one player
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Try to validate with a different player ID
+      const authResult = validatePlayerAuthorization(credential, roomId, 'different-player-id');
+      expect(authResult).toBeNull();
+    });
+  });
+
+  describe('Authorization Logic', () => {
+    it('should validate valid player authorization', () => {
+      const roomId = 'auth-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for the player
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Mock socket to simulate joinRoom event
+      const mockSocket: any = {
+        join: jest.fn(),
+        emit: jest.fn()
+      };
+      
+      matchManager.joinRoom(mockSocket, roomId, playerId, 'Test Player');
+      
+      // Test authorization with valid session
+      const authResult = validatePlayerAuthorization(credential, roomId, playerId);
+      expect(authResult).not.toBeNull();
+      expect(authResult!.isValid).toBe(true);
+    });
+
+    it('should reject invalid session', () => {
+      const roomId = 'auth-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Test authorization with invalid credential
+      const authResult = validatePlayerAuthorization('invalid-credential', roomId, 'player123');
+      expect(authResult).toBeNull();
+    });
+
+    it('should reject player identity mismatch', () => {
+      const roomId = 'auth-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for one player
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Try to validate with a different player ID
+      const authResult = validatePlayerAuthorization(credential, roomId, 'different-player-id');
+      expect(authResult).toBeNull();
+    });
+
+    it('should reject players not belonging to a room', () => {
+      const roomId = 'auth-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for one player
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Try to validate with player who is not in room
+      const authResult = validatePlayerAuthorization(credential, roomId, playerId);
+      expect(authResult).toBeNull(); // Should be rejected since player hasn't joined the room yet
+    });
+  });
+
+  describe('Action Authorization', () => {
+    it('should allow permitted actions for room owner starting match', () => {
+      const roomId = 'action-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for the player who will be owner
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Mock socket to simulate joinRoom event
+      const mockSocket: any = {
+        join: jest.fn(),
+        emit: jest.fn()
+      };
+      
+      matchManager.joinRoom(mockSocket, roomId, playerId, 'Test Player');
+      
+      // Test that owner can start match
+      const room = matchManager.getMatchRoom(roomId)!;
+      const player = { id: playerId };
+      const isAuthorized = checkActionAuthorization(room, player, 'startMatch', ['red', 'blue']);
+      expect(isAuthorized).toBe(true);
+    });
+
+    it('should reject non-owner from starting match', () => {
+      const roomId = 'action-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create sessions for two players
+      const { playerId: ownerPlayerId, credential: ownerCredential } = sessionManager.createSession();
+      const { playerId: nonOwnerPlayerId } = sessionManager.createSession();
+      
+      // Mock socket to simulate joinRoom event
+      const mockSocket: any = {
+        join: jest.fn(),
+        emit: jest.fn()
+      };
+      
+      matchManager.joinRoom(mockSocket, roomId, ownerPlayerId, 'Owner Player');
+      matchManager.joinRoom(mockSocket, roomId, nonOwnerPlayerId, 'Non-Owner Player');
+      
+      // Test that non-owner cannot start match
+      const room = matchManager.getMatchRoom(roomId)!;
+      const player = { id: nonOwnerPlayerId };
+      const isAuthorized = checkActionAuthorization(room, player, 'startMatch', ['red', 'blue']);
+      expect(isAuthorized).toBe(false);
+    });
+
+    it('should handle spectator actions correctly', () => {
+      // Test authorization of spectator (no specific role) for general actions
+      const roomId = 'spectator-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for the player
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Mock socket to simulate joinRoom event
+      const mockSocket: any = {
+        join: jest.fn(),
+        emit: jest.fn()
+      };
+      
+      matchManager.joinRoom(mockSocket, roomId, playerId, 'Test Player');
+      
+      const room = matchManager.getMatchRoom(roomId)!;
+      const player = { id: playerId };
+      
+      // Test general actions that spectators can perform (like joining)
+      const joinAuthorized = checkActionAuthorization(room, player, 'joinRoom', []);
+      expect(joinAuthorized).toBe(true);
+    });
+  });
+
+  describe('Cross-team Role Separation', () => {
+    it('should enforce cross-team role separation for red/blue actions', () => {
+      // Test that players without assigned roles cannot perform team-specific actions
+      const roomId = 'role-separation-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for the player
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Mock socket to simulate joinRoom event
+      const mockSocket: any = {
+        join: jest.fn(),
+        emit: jest.fn()
+      };
+      
+      matchManager.joinRoom(mockSocket, roomId, playerId, 'Test Player');
+      
+      const room = matchManager.getMatchRoom(roomId)!;
+      const player = { id: playerId };
+      
+      // Test that a spectator (without role) cannot perform red/blue actions
+      const redActionAuthorized = checkActionAuthorization(room, player, 'red', ['red', 'blue']);
+      expect(redActionAuthorized).toBe(false);
+      
+      const blueActionAuthorized = checkActionAuthorization(room, player, 'blue', ['red', 'blue']);
+      expect(blueActionAuthorized).toBe(false);
+    });
+  });
+});

@@ -1,0 +1,144 @@
+.event-feed {
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  padding: 15px;
+  background-color: #f9f9f9;
+}
+
+.event-feed h3 {
+  margin-top: 0;
+  color: #333;
+}
+
+.filter-controls {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 15px;
+  flex-wrap: wrap;
+}
+
+.filter-select {
+  padding: 6px 12px;
+  border-radius: 4px;
+  border: 1px solid #ccc;
+  background-color: white;
+}
+
+.events-container {
+  max-height: 400px;
+  overflow-y: auto;
+}
+
+.event-item {
+  padding: 12px;
+  margin-bottom: 10px;
+  border-radius: 4px;
+  background-color: white;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+  transition: transform 0.2s ease;
+  border-left: 4px solid #2196f3;
+}
+
+.event-item.alert {
+  border-left-color: #2196f3;
+}
+
+.event-item.warning {
+  border-left-color: #ffc107;
+}
+
+.event-item.info {
+  border-left-color: #4caf50;
+}
+
+.event-item.critical {
+  border-left-color: #f44336;
+}
+
+.event-item.intrusion {
+  border-left-color: #e91e63;
+}
+
+.event-item.malware {
+  border-left-color: #9c27b0;
+}
+
+.event-item.compromise {
+  border-left-color: #ff5722;
+}
+
+.event-item.scan {
+  border-left-color: #ff9800;
+}
+
+.event-item.exploit {
+  border-left-color: #ff9800;
+}
+
+.event-item.data-exfil {
+  border-left-color: #795548;
+}
+
+.event-item:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 2px 5px rgba(0,0,0,0.15);
+}
+
+.event-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.event-icon {
+  font-size: 18px;
+  margin-right: 8px;
+}
+
+.event-type {
+  font-weight: bold;
+  font-size: 14px;
+}
+
+.event-severity {
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background-color: #e0e0e0;
+}
+
+.event-content {
+  margin-top: 8px;
+}
+
+.event-content p {
+  margin: 4px 0;
+  font-size: 13px;
+}
+
+.event-meta {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 11px;
+  color: #666;
+}
+
+.event-timestamp {
+  font-weight: bold;
+}
+
+.event-source, .event-destination {
+  background-color: #e0e0e0;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.event-details-section {
+  margin-top: 8px;
+  padding: 6px;
+  background-color: #f5f5f5;
+  border-radius: 4px;
+  font-size: 12px;
+}
