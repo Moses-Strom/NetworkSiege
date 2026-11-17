@@ -86,7 +86,7 @@ io.on('connection', (socket) => {
         return;
       }
       
-      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId);
+      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId, sessionManager);
       if (!authResult || !authResult.isValid) {
         socket.emit('error', { message: 'Authentication required to leave room' });
         return;
@@ -108,7 +108,7 @@ io.on('connection', (socket) => {
         return;
       }
       
-      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId);
+      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId, sessionManager);
       if (!authResult || !authResult.isValid) {
         socket.emit('error', { message: 'Authentication required to start match' });
         return;
@@ -138,7 +138,7 @@ io.on('connection', (socket) => {
         return;
       }
       
-      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId);
+      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId, sessionManager);
       if (!authResult || !authResult.isValid) {
         socket.emit('error', { message: 'Authentication required to set ready status' });
         return;
@@ -160,7 +160,7 @@ io.on('connection', (socket) => {
         return;
       }
       
-      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId);
+      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId, sessionManager);
       if (!authResult || !authResult.isValid) {
         socket.emit('error', { message: 'Authentication required to get room info' });
         return;
@@ -182,7 +182,7 @@ io.on('connection', (socket) => {
         return;
       }
       
-      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId);
+      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId, sessionManager);
       if (!authResult || !authResult.isValid) {
         socket.emit('error', { message: 'Authentication required to set player role' });
         return;
