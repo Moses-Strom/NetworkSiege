@@ -113,7 +113,7 @@ describe('MatchManager', () => {
       matchManager.joinRoom(mockSocket, roomId, playerId, 'Test Player');
       
       // Test authorization with valid session
-      const authResult = validatePlayerAuthorization(credential, roomId, playerId);
+      const authResult = validatePlayerAuthorization(credential, roomId, playerId, sessionManager);
       expect(authResult).not.toBeNull();
       expect(authResult!.isValid).toBe(true);
     });
@@ -123,7 +123,7 @@ describe('MatchManager', () => {
       matchManager.createRoom(roomId, {});
       
       // Test authorization with invalid credential
-      const authResult = validatePlayerAuthorization('invalid-credential', roomId, 'player123');
+      const authResult = validatePlayerAuthorization('invalid-credential', roomId, 'player123', sessionManager);
       expect(authResult).toBeNull();
     });
 
@@ -135,7 +135,7 @@ describe('MatchManager', () => {
       const { playerId, credential } = sessionManager.createSession();
       
       // Try to validate with a different player ID
-      const authResult = validatePlayerAuthorization(credential, roomId, 'different-player-id');
+      const authResult = validatePlayerAuthorization(credential, roomId, 'different-player-id', sessionManager);
       expect(authResult).toBeNull();
     });
   });
@@ -157,7 +157,7 @@ describe('MatchManager', () => {
       matchManager.joinRoom(mockSocket, roomId, playerId, 'Test Player');
       
       // Test authorization with valid session
-      const authResult = validatePlayerAuthorization(credential, roomId, playerId);
+      const authResult = validatePlayerAuthorization(credential, roomId, playerId, sessionManager);
       expect(authResult).not.toBeNull();
       expect(authResult!.isValid).toBe(true);
     });
@@ -167,7 +167,7 @@ describe('MatchManager', () => {
       matchManager.createRoom(roomId, {});
       
       // Test authorization with invalid credential
-      const authResult = validatePlayerAuthorization('invalid-credential', roomId, 'player123');
+      const authResult = validatePlayerAuthorization('invalid-credential', roomId, 'player123', sessionManager);
       expect(authResult).toBeNull();
     });
 
@@ -179,7 +179,7 @@ describe('MatchManager', () => {
       const { playerId, credential } = sessionManager.createSession();
       
       // Try to validate with a different player ID
-      const authResult = validatePlayerAuthorization(credential, roomId, 'different-player-id');
+      const authResult = validatePlayerAuthorization(credential, roomId, 'different-player-id', sessionManager);
       expect(authResult).toBeNull();
     });
 
@@ -191,8 +191,28 @@ describe('MatchManager', () => {
       const { playerId, credential } = sessionManager.createSession();
       
       // Try to validate with player who is not in room
-      const authResult = validatePlayerAuthorization(credential, roomId, playerId);
+      const authResult = validatePlayerAuthorization(credential, roomId, playerId, sessionManager);
       expect(authResult).toBeNull(); // Should be rejected since player hasn't joined the room yet
+    });
+
+    it('should reject valid player in room with invalid credential', () => {
+      const roomId = 'auth-test-room';
+      matchManager.createRoom(roomId, {});
+      
+      // Create session for the player
+      const { playerId, credential } = sessionManager.createSession();
+      
+      // Mock socket to simulate joinRoom event
+      const mockSocket: any = {
+        join: jest.fn(),
+        emit: jest.fn()
+      };
+      
+      matchManager.joinRoom(mockSocket, roomId, playerId, 'Test Player');
+      
+      // Test authorization with valid player ID but INVALID credential (should fail)
+      const authResult = validatePlayerAuthorization('invalid-credential', roomId, playerId, sessionManager);
+      expect(authResult).toBeNull(); // Should be rejected because of invalid credential
     });
   });
 

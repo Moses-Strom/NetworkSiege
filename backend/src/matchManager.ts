@@ -35,9 +35,26 @@ export function initializeMatchManager(sessionManager: any): void {
 /**
  * Validates if a player is authorized to perform an action in a specific room 
  */
-export function validatePlayerAuthorization(credential: string, roomId: string, playerId: string): { isValid: boolean; room?: MatchRoom; player?: any } | null {
+export function validatePlayerAuthorization(credential: string, roomId: string, playerId: string, sessionManager?: any): { isValid: boolean; room?: MatchRoom; player?: any } | null {
   const room = matchRooms.get(roomId);
   if (!room) return null;
+  
+  // Validate the credential using SessionManager
+  if (!sessionManager) {
+    // For backward compatibility, try to get sessionManager from global scope
+    sessionManager = (global as any).sessionManager;
+    if (!sessionManager) return null;
+  }
+  
+  const session = sessionManager.validateSession(credential);
+  if (!session || session.isRevoked) {
+    return null; // Invalid or revoked session
+  }
+  
+  // Check that the session's player ID matches requested player ID
+  if (session.playerId !== playerId) {
+    return null; // Player ID mismatch
+  }
   
   // Check if player is in the room
   const isInRoom = room.players.has(playerId);
@@ -202,7 +219,7 @@ export class MatchManager {
     }
     
     // Check authorization to join room 
-    if (!validatePlayerAuthorization(credential, roomId, session.playerId)) {
+    if (!validatePlayerAuthorization(credential, roomId, session.playerId, this.sessionManager)) {
       return { success: false, message: 'Not authorized to join this room' };
     }
 
