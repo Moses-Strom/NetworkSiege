@@ -208,10 +208,15 @@ io.on('connection', (socket) => {
   });
 });
 
-// Start server
-// const PORT = process.env.PORT || 3001;
-// server.listen(PORT, () => {
-//   console.log(`Network Siege backend server running on port ${PORT}`);
-// });
+if (require.main === module) {
+  const port = Number(process.env.PORT || 3001);
+  const host = '127.0.0.1';
+  server.listen(port, host, () => {
+    const address = server.address();
+    if (address && typeof address === 'object') {
+      console.log(`Network Siege backend server running at http://${host}:${address.port}`);
+    }
+  });
+}
 
 export { app, server, io };
