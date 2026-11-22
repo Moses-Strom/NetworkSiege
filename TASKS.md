@@ -1,49 +1,49 @@
-# Network Siege - Implementation Tasks
+# Implementation tasks
 
-## Project Overview
-A browser-based red-team vs blue-team cybersecurity game combining real defensive configurations, simulated adversary scenarios, network monitoring, and competitive scoring.
+Status audited against source on 22 November 2026. Checked items are narrowly implemented artifacts; unchecked items include partial work. The multiplayer milestone is not complete. See [development direction](docs/DEVELOPMENT_DIRECTION.md) for ordering and [GAME_DESIGN.md](docs/GAME_DESIGN.md) for detailed gameplay requirements.
 
-## Milestone 1: Basic Network Map with Core Components
+## Verified existing pieces
 
-### Completed Tasks
-- [x] Created ARCHITECTURE.md outlining system design
-- [x] Setup basic React project structure
-- [x] Implemented interactive network map visualization
-- [x] Added selectable devices with status display
-- [x] Created backend foundation (Task 1A)
-- [x] Created match management and room handling (Task 1B)
-- [x] Implemented Socket.IO authentication and per-action authorization (Task 1C-B)
-- [x] Fixed integration test infrastructure issues (Task 1C-C Recovery)
+- [x] Express/Socket.IO server construction and basic HTTP route exist (backend/src/index.ts); listening is disabled.
+- [x] Guest credential creation, hash storage, validation, expiry, and revocation exist (backend/src/sessionManager.ts); rotation is broken.
+- [x] Basic room creation, ID membership, owner assignment, and direct room-info replies exist (backend/src/matchManager.ts); lifecycle is incomplete.
+- [x] Shared Zod domain schemas exist (shared/src/types.ts); handlers do not consume them.
+- [x] React scaffold and local map/device/event prototypes exist (frontend/src/App.tsx and components); the active App.js is the starter screen.
+- [x] Backend no-emit type check and 35 tests across 4 suites passed in the review; real-client integration is not established.
 
-### Current Status
-Implementation of Milestone 1 is complete. The system now includes:
-- Interactive network map visualization with device selection 
-- Basic match management and room handling  
-- Socket.IO authentication and authorization for all actions
-- Working TypeScript build and session management
+## Runnable foundation and protocol
 
-## Milestone 2: Multiplayer Components
+- [ ] Restore explicit backend startup and test import-without-listen plus direct HTTP startup. **Next task.**
+- [ ] Activate the intended frontend entry and reconcile App.tsx device data with EnhancedDevicePanel's contract.
+- [ ] Consolidate join-room/joinRoom behavior; test lobby restriction and nonexistent rooms through actual handlers.
+- [ ] Validate join/reconnect payloads, then remaining socket requests; malformed input must not crash or mutate state.
+- [ ] Centralize authorization with trusted player records and exact red/blue/spectator tests; reject forged action targets.
 
-### Current Task
-Implementing multiplayer components including player roles, team assignments, game flow control, and real-time communication between players in the same network segment.
+## Authoritative state and early browser lobby
 
-### Planning & Progress Status
-- [x] Implement Socket.IO event handlers for match actions (join, leave, start, ready status)
-- [x] Create lobby UI to display room state and available games  
-- [x] Add player role management system (red/blue team assignment)
-- [x] Implement match flow control (lobby -> prep -> active -> results)
-- [x] Develop spectator modes for players not participating in current match
-- [x] Integrate game state synchronization between clients
-- [x] Implement secure player reconnection functionality (Task 1C-C1)
+- [ ] Store typed player records and validated room configuration; currently names/config are discarded.
+- [ ] Implement team assignment and capacity enforcement; setPlayerRole is a stub and its handler currently denies the action.
+- [ ] Implement readiness and start prerequisites; setPlayerReady is a stub.
+- [ ] Align runtime/shared phases with Lobby → Preparation → Attack → Ended; current start only assigns active.
+- [ ] Add canonical room snapshots and broadcasts after mutations; currently only direct replies exist.
+- [ ] Add browser session/socket lifecycle and minimal lobby UI for joining, team selection, readying, and starting.
+- [ ] Verify two real clients and two isolated rooms; existing index.test.ts checks only an import.
 
-### Recent Updates  
-The Socket.IO authentication and authorization have been fully implemented, including session management with proper credential handling. Integration tests are now passing compilation errors.
+## Identity, reconnection, and persistence
 
-## Milestone 3: Game Mechanics & Scoring
+- [ ] Enforce one active match per player with explicit leave before switching.
+- [ ] Remove membership on leave; define ownership transfer and empty-room cleanup.
+- [ ] Track disconnects and implement verified reconnect replacing the old socket.
+- [ ] Test actual disconnect/reconnect, stale-room avoidance, duplicate sockets, revoked/expired credentials, and preserved role/state. Existing reconnect tests call a private method with mocks; basic separate-room coverage already exists.
+- [ ] Repair credential rotation while preserving identity; current method revokes the old token then creates a different player and throws.
+- [ ] Implement spectator permissions and role-filtered state; prevent cross-role/room data leakage.
+- [ ] Add session/room cleanup and SQLite persistence/restart recovery after the live multiplayer flow works.
 
-### Planning & Progress Status
-- [ ] Implement game objectives with scoring system 
-- [ ] Add breach detection and response mechanics
-- [ ] Create player performance metrics
-- [ ] Design final score calculation logic
-- [ ] Integrate time-based challenges and objectives  
+## Simulation and gameplay — not implemented
+
+- [ ] Build the bounded virtual network/OS MVP described in GAME_DESIGN.md.
+- [ ] Add stateful objectives, verified path exhaustion/reassignment, and server-owned timing.
+- [ ] Add detection, incident response, required-service availability, and scoring.
+- [ ] Add replay/debrief, seeded scenarios, and difficulty behavior.
+
+Historical claims of completed lobby UI, full action authorization, match flow, spectators, synchronization, and secure reconnection were removed because the source contains stubs or missing flows. Backend test success is retained as a limited verification result, not a feature-completion claim.
