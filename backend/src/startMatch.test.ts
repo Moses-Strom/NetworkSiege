@@ -41,10 +41,11 @@ async function createSession(socket: TestClient): Promise<GuestSession> {
   return await created as GuestSession;
 }
 
-async function createRoom(socket: TestClient, id: string): Promise<void> {
+async function createRoom(socket: TestClient, id: string, credential: string): Promise<void> {
   const created = nextEvent(socket, 'room-created');
   socket.emit('create-room', {
     roomId: id,
+    credential,
     config: {
       maxRedPlayers: 1,
       maxBluePlayers: 1,
@@ -104,7 +105,7 @@ beforeEach(async () => {
     create.mockRestore();
   }
 
-  await createRoom(owner, roomId);
+  await createRoom(owner, roomId, ownerSession.credential);
   const request = { roomId, credential: ownerSession.credential };
   owner.emit('join-room', request);
   await expect(getRoomInfo(owner, request)).resolves.toEqual({
@@ -183,7 +184,7 @@ it('rejects a revoked owner credential', async () => {
 it('rejects a player belonging to a different room even when they claim the target owner ID', async () => {
   const guest = await createSession(visitor);
   const otherRoomId = 'other-start-match-room';
-  await createRoom(visitor, otherRoomId);
+  await createRoom(visitor, otherRoomId, guest.credential);
   const otherRequest = { roomId: otherRoomId, credential: guest.credential };
   visitor.emit('join-room', otherRequest);
   await expect(getRoomInfo(visitor, otherRequest)).resolves.toEqual({

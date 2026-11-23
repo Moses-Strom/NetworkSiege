@@ -12,6 +12,7 @@ import { validatePlayerAuthorization, checkActionAuthorization } from './matchMa
 
 const createRoomPayloadSchema = z.object({
   roomId: z.string().refine((roomId) => roomId.trim().length > 0),
+  credential: z.string().regex(/^[0-9a-f]{64}$/),
   config: MatchConfigSchema
 });
 
@@ -29,6 +30,13 @@ const setReadyPayloadSchema = z.object({
   roomId: z.string().refine((roomId) => roomId.trim().length > 0),
   playerId: z.string().refine((playerId) => playerId.trim().length > 0),
   isReady: z.boolean(),
+  credential: z.string().refine((credential) => credential.trim().length > 0)
+});
+
+const setPlayerRolePayloadSchema = z.object({
+  roomId: z.string().refine((roomId) => roomId.trim().length > 0),
+  playerId: z.string().refine((playerId) => playerId.trim().length > 0),
+  role: z.enum(['red', 'blue']),
   credential: z.string().refine((credential) => credential.trim().length > 0)
 });
 
@@ -86,9 +94,15 @@ io.on('connection', (socket) => {
       return;
     }
 
-    const { roomId, config } = payload.data;
+    const { roomId, config, credential } = payload.data;
+    const session = sessionManager.validateSession(credential);
+    if (!session) {
+      socket.emit('error', { message: 'Invalid or expired session' });
+      return;
+    }
+
     try {
-      matchManager.createRoom(roomId, config);
+      matchManager.createRoom(roomId, config, session.playerId);
       socket.emit('room-created', { roomId });
     } catch (error) {
       socket.emit('error', { message: error instanceof Error ? error.message : 'Could not create room' });
@@ -215,16 +229,23 @@ io.on('connection', (socket) => {
   });
 
   // Handle setting player role
-  socket.on('set-player-role', (data: { roomId: string, playerId: string, role: 'red' | 'blue', credential: string }) => {
+  socket.on('set-player-role', (data: unknown) => {
+    const payload = setPlayerRolePayloadSchema.safeParse(data);
+    if (!payload.success) {
+      socket.emit('error', { message: 'Invalid set player role payload' });
+      return;
+    }
+
+    const { roomId, playerId, role, credential } = payload.data;
     try {
       // Validate session first
-      const session = sessionManager.validateSession(data.credential);
+      const session = sessionManager.validateSession(credential);
       if (!session) {
         socket.emit('error', { message: 'Invalid or expired session' });
         return;
       }
       
-      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId, sessionManager);
+      const authResult = validatePlayerAuthorization(credential, roomId, playerId, sessionManager);
       if (!authResult || !authResult.isValid) {
         socket.emit('error', { message: 'Authentication required to set player role' });
         return;
@@ -238,7 +259,7 @@ io.on('connection', (socket) => {
         return;
       }
       
-      matchManager.setPlayerRole(socket, data.roomId, data.playerId, data.role);
+      matchManager.setPlayerRole(socket, roomId, session.playerId, role);
     } catch (error: any) {
       socket.emit('error', { message: error.message });
     }

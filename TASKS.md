@@ -17,13 +17,14 @@ Status audited against source on 22 November 2026. Checked items are narrowly im
 - [ ] Activate the intended frontend entry and reconcile App.tsx device data with EnhancedDevicePanel's contract.
 - [ ] Consolidate join-room/joinRoom behavior; test lobby restriction and nonexistent rooms through actual handlers.
 - [ ] Validate join/reconnect payloads, then remaining socket requests; malformed input must not crash or mutate state.
-- [ ] Authenticate room creation after Socket.IO input validation. Require a valid session before creating a room and derive the creator identity from the server-validated session. Reject missing, invalid, expired, or revoked credentials without changing room or socket state. Add regression tests with real Socket.IO clients for valid creation, credential rejection with unchanged state, and resistance to forged creator identity.
+- [x] Authenticate room creation. Real Socket.IO tests verify that only a valid session can create a room, authentication failures preserve room and socket state, and ownership stays with the authenticated creator when another player joins first.
 - [ ] Centralize authorization with trusted player records and exact red/blue/spectator tests; reject forged action targets.
 
 ## Authoritative state and early browser lobby
 
-- [ ] Store typed player and room records. Retain player names and the validated match configuration in server-owned room state, and verify that each room retains its own settings, including both team capacity limits.
-- [ ] Implement team assignment and enforce the red and blue capacity limits from the stored room configuration. Verify that an assignment within capacity succeeds and an assignment to a full team is rejected without changing team membership. setPlayerRole is a stub and its handler currently denies the action.
+- [x] Store typed room records with the validated match configuration. Real Socket.IO tests verify that simultaneous rooms retain their own settings, including both team capacity limits, and that public room info and reconnect replies omit the configuration.
+- [ ] Store typed player records and retain player names in server-owned room state.
+- [ ] Implement team assignment and enforce the red and blue capacity limits from the stored room configuration. Verify that an assignment within capacity succeeds and an assignment to a full team is rejected without changing team membership. The `set-player-role` handler validates its payload and requires the target to match the authenticated room member. `checkActionAuthorization` has no rule for `setPlayerRole` and denies every role change, including the owner's. `setPlayerRole` remains a stub.
 - [ ] Implement readiness and start prerequisites; setPlayerReady is a stub.
 - [ ] Align runtime/shared phases with Lobby → Preparation → Attack → Ended; current start only assigns active.
 - [ ] Add canonical room snapshots and broadcasts after mutations; currently only direct replies exist.

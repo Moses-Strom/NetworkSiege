@@ -73,6 +73,7 @@ beforeEach(async () => {
   const created = nextEvent('room-created');
   client.emit('create-room', {
     roomId,
+    credential: session.credential,
     config: {
       maxRedPlayers: 1,
       maxBluePlayers: 1,

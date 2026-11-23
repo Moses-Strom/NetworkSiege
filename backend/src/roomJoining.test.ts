@@ -49,6 +49,7 @@ describe.each(['joinRoom', 'join-room'])('%s', (joinEvent) => {
     const created = nextEvent('room-created');
     client.emit('create-room', {
       roomId,
+      credential: session.credential,
       config: {
         maxRedPlayers: 1,
         maxBluePlayers: 1,
@@ -89,11 +90,11 @@ describe.each(['joinRoom', 'join-room'])('%s', (joinEvent) => {
     expect([...getActiveMatches().keys()]).toEqual([roomId]);
     expect(getActiveMatches().get(roomId)).toMatchObject({
       players: new Set(),
-      ownerPlayerId: ''
+      ownerPlayerId: session.playerId
     });
   }
 
-  it('joins a lobby and assigns ownership using the session identity', async () => {
+  it('joins a lobby using the session identity and preserves the creator as owner', async () => {
     await expectJoined();
   });
 

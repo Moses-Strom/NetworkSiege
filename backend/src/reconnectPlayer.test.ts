@@ -43,6 +43,7 @@ async function createActiveMatch(socket: TestClient, id: string, guest: GuestSes
   const created = nextEvent(socket, 'room-created');
   socket.emit('create-room', {
     roomId: id,
+    credential: guest.credential,
     config: {
       maxRedPlayers: 1,
       maxBluePlayers: 1,

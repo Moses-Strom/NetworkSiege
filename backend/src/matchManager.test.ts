@@ -1,3 +1,4 @@
+import type { MatchConfig } from '../../shared';
 import { MatchManager, validatePlayerAuthorization, checkActionAuthorization } from './matchManager';
 import { SessionManager } from './sessionManager';
 
@@ -6,6 +7,16 @@ const mockSocket = {
   emit: jest.fn(),
   on: jest.fn(),
   join: jest.fn()
+};
+
+const fixtureOwner = 'fixture-owner';
+const fixtureConfig: MatchConfig = {
+  maxRedPlayers: 2,
+  maxBluePlayers: 3,
+  maxSpectators: 0,
+  difficulty: 'normal',
+  durationMinutes: 30,
+  seed: 'match-manager-test'
 };
 
 // Create a proper mock io object that mimics Socket.IO Server behavior
@@ -53,23 +64,31 @@ describe('MatchManager', () => {
   describe('Room Creation', () => {
     it('should create a new room successfully', () => {
       const roomId = 'test-room-1';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       const room = matchManager.getMatchRoom(roomId);
       expect(room).toBeDefined();
       expect(room!.players.size).toBe(0);
+      expect(room!.ownerPlayerId).toBe(fixtureOwner);
     });
 
     it('should reject creation of duplicate rooms', () => {
       const roomId = 'test-room-dup';
-      matchManager.createRoom(roomId, {});
-      expect(() => matchManager.createRoom(roomId, {})).toThrow(`Room ${roomId} already exists`);
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
+      expect(() => matchManager.createRoom(roomId, fixtureConfig, fixtureOwner)).toThrow(`Room ${roomId} already exists`);
+    });
+
+    it('rejects a malformed configuration passed directly to the manager', () => {
+      const roomId = 'invalid-config-room';
+      const invalidConfig = { ...fixtureConfig, maxBluePlayers: 0 };
+      expect(() => matchManager.createRoom(roomId, invalidConfig, fixtureOwner)).toThrow();
+      expect(matchManager.getMatchRoom(roomId)).toBeUndefined();
     });
   });
 
   describe('Joining Rooms', () => {
     it('should allow a player to join an existing room', () => {
       const roomId = 'join-test-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Create session for the player
       const { playerId, credential } = sessionManager.createSession();
@@ -101,7 +120,7 @@ describe('MatchManager', () => {
       const roomId = 'socket-join-test';
       
       // Create an existing empty room
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Create session for the player
       const { playerId, credential } = sessionManager.createSession();
@@ -151,7 +170,7 @@ describe('MatchManager', () => {
   describe('Player Authorization', () => {
     it('should validate valid player authorization', () => {
       const roomId = 'auth-test-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Create session for the player
       const { playerId, credential } = sessionManager.createSession();
@@ -172,7 +191,7 @@ describe('MatchManager', () => {
 
     it('should reject invalid session', () => {
       const roomId = 'auth-test-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Test authorization with invalid credential
       const authResult = validatePlayerAuthorization('invalid-credential', roomId, 'player123', sessionManager);
@@ -181,7 +200,7 @@ describe('MatchManager', () => {
 
     it('should reject player identity mismatch', () => {
       const roomId = 'auth-test-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Create session for one player
       const { playerId, credential } = sessionManager.createSession();
@@ -195,7 +214,7 @@ describe('MatchManager', () => {
   describe('Authorization Logic', () => {
     it('should validate valid player authorization', () => {
       const roomId = 'auth-test-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Create session for the player
       const { playerId, credential } = sessionManager.createSession();
@@ -216,7 +235,7 @@ describe('MatchManager', () => {
 
     it('should reject invalid session', () => {
       const roomId = 'auth-test-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Test authorization with invalid credential
       const authResult = validatePlayerAuthorization('invalid-credential', roomId, 'player123', sessionManager);
@@ -225,7 +244,7 @@ describe('MatchManager', () => {
 
     it('should reject player identity mismatch', () => {
       const roomId = 'auth-test-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Create session for one player
       const { playerId, credential } = sessionManager.createSession();
@@ -237,7 +256,7 @@ describe('MatchManager', () => {
 
     it('should reject players not belonging to a room', () => {
       const roomId = 'auth-test-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Create session for one player
       const { playerId, credential } = sessionManager.createSession();
@@ -249,7 +268,7 @@ describe('MatchManager', () => {
 
     it('should reject valid player in room with invalid credential', () => {
       const roomId = 'auth-test-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Create session for the player
       const { playerId, credential } = sessionManager.createSession();
@@ -271,10 +290,10 @@ describe('MatchManager', () => {
   describe('Action Authorization', () => {
     it('should allow permitted actions for room owner starting match', () => {
       const roomId = 'action-test-room';
-      matchManager.createRoom(roomId, {});
       
       // Create session for the player who will be owner
       const { playerId, credential } = sessionManager.createSession();
+      matchManager.createRoom(roomId, fixtureConfig, playerId);
       
       // Mock socket to simulate joinRoom event
       const mockSocket: any = {
@@ -293,11 +312,11 @@ describe('MatchManager', () => {
 
     it('should reject non-owner from starting match', () => {
       const roomId = 'action-test-room';
-      matchManager.createRoom(roomId, {});
       
       // Create sessions for two players
       const { playerId: ownerPlayerId, credential: ownerCredential } = sessionManager.createSession();
       const { playerId: nonOwnerPlayerId } = sessionManager.createSession();
+      matchManager.createRoom(roomId, fixtureConfig, ownerPlayerId);
       
       // Mock socket to simulate joinRoom event
       const mockSocket: any = {
@@ -318,7 +337,7 @@ describe('MatchManager', () => {
     it('should handle spectator actions correctly', () => {
       // Test authorization of spectator (no specific role) for general actions
       const roomId = 'spectator-test-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Create session for the player
       const { playerId, credential } = sessionManager.createSession();
@@ -344,7 +363,7 @@ describe('MatchManager', () => {
     it('should enforce cross-team role separation for red/blue actions', () => {
       // Test that players without assigned roles cannot perform team-specific actions
       const roomId = 'role-separation-room';
-      matchManager.createRoom(roomId, {});
+      matchManager.createRoom(roomId, fixtureConfig, fixtureOwner);
       
       // Create session for the player
       const { playerId, credential } = sessionManager.createSession();

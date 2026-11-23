@@ -1,18 +1,19 @@
-import { Session } from './sessionManager';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { z } from 'zod';
+import { MatchConfig, MatchConfigSchema } from '../../shared';
 
 const reconnectPayloadSchema = z.object({
   credential: z.string().refine((credential) => credential.trim().length > 0)
 });
 
 // Global map to store match rooms 
-const matchRooms = new Map<string, any>();
+const matchRooms = new Map<string, MatchRoom>();
 
 export interface MatchRoom {
   players: Set<string>; // player IDs
   ownerPlayerId: string;
   phase: 'lobby' | 'active' | 'ended';
+  readonly config: Readonly<MatchConfig>;
 }
 
 /**
@@ -121,15 +122,16 @@ export class MatchManager {
     this.setupSocketHandlers();
   }
 
-  public createRoom(roomId: string, config: any): void {
+  public createRoom(roomId: string, config: MatchConfig, ownerPlayerId: string): void {
     if (matchRooms.has(roomId)) {
       throw new Error(`Room ${roomId} already exists`);
     }
     
     const room: MatchRoom = {
       players: new Set<string>(),
-      ownerPlayerId: '', // Will be set when first player joins
-      phase: 'lobby'
+      ownerPlayerId,
+      phase: 'lobby',
+      config: Object.freeze(MatchConfigSchema.parse(config))
     };
     
     matchRooms.set(roomId, room);
@@ -147,10 +149,6 @@ export class MatchManager {
 
     socket.join(roomId);
     room.players.add(playerId);
-
-    if (room.ownerPlayerId === '') {
-      room.ownerPlayerId = playerId;
-    }
   }
 
   public leaveRoom(socket: Socket, roomId: string): void {

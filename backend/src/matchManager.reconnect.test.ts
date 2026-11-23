@@ -1,5 +1,15 @@
+import type { MatchConfig } from '../../shared';
 import { MatchManager } from './matchManager';
 import { SessionManager } from './sessionManager';
+
+const fixtureConfig: MatchConfig = {
+  maxRedPlayers: 2,
+  maxBluePlayers: 3,
+  maxSpectators: 0,
+  difficulty: 'normal',
+  durationMinutes: 30,
+  seed: 'match-manager-reconnect-test'
+};
 
 // Mock Socket.IO server for testing
 const mockSocket = {
@@ -52,7 +62,7 @@ describe('MatchManager - Reconnection', () => {
     
     // Create and join a room first
     const roomId = 'test-room-1';
-    matchManager.createRoom(roomId, {});
+    matchManager.createRoom(roomId, fixtureConfig, playerId);
     
     // Join the room with our session to establish player's membership 
     matchManager.joinRoom(mockSocket as any, roomId, playerId, 'Test Player');
@@ -92,7 +102,7 @@ describe('MatchManager - Reconnection', () => {
     
     // Create and join a room first
     const roomId = 'test-room-2';
-    matchManager.createRoom(roomId, {});
+    matchManager.createRoom(roomId, fixtureConfig, playerId);
     matchManager.joinRoom(mockSocket as any, roomId, playerId, 'Test Player');
     
     // Manually expire the session by manipulating its expiration time  
@@ -114,7 +124,7 @@ describe('MatchManager - Reconnection', () => {
     
     // Create and join a room first
     const roomId = 'test-room-3';
-    matchManager.createRoom(roomId, {});
+    matchManager.createRoom(roomId, fixtureConfig, playerId);
     matchManager.joinRoom(mockSocket as any, roomId, playerId, 'Test Player');
     
     // Revoke the session 
@@ -135,8 +145,8 @@ describe('MatchManager - Reconnection', () => {
     // Create and join two different rooms
     const roomId1 = 'test-room-1';
     const roomId2 = 'test-room-2';
-    matchManager.createRoom(roomId1, {});
-    matchManager.createRoom(roomId2, {});
+    matchManager.createRoom(roomId1, fixtureConfig, player1Id);
+    matchManager.createRoom(roomId2, fixtureConfig, player2Id);
     
     // Player 1 joins room 1
     matchManager.joinRoom(mockSocket as any, roomId1, player1Id, 'Test Player 1');
@@ -176,7 +186,7 @@ describe('MatchManager - Reconnection', () => {
     
     // Create and join a room first
     const roomId = 'test-room-4';
-    matchManager.createRoom(roomId, {});
+    matchManager.createRoom(roomId, fixtureConfig, playerId);
     matchManager.joinRoom(mockSocket as any, roomId, playerId, 'Test Player');
     
     // Set the room to active state  
@@ -207,7 +217,7 @@ describe('MatchManager - Reconnection', () => {
     
     // Create and join a room first  
     const roomId = 'test-room-5';
-    matchManager.createRoom(roomId, {});
+    matchManager.createRoom(roomId, fixtureConfig, playerId);
     matchManager.joinRoom(mockSocket as any, roomId, playerId, 'Test Player');
     
     // Verify player is in the room
