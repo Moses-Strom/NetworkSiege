@@ -1,5 +1,10 @@
 import { Session } from './sessionManager';
 import { Server as SocketIOServer, Socket } from 'socket.io';
+import { z } from 'zod';
+
+const reconnectPayloadSchema = z.object({
+  credential: z.string().refine((credential) => credential.trim().length > 0)
+});
 
 // Global map to store match rooms 
 const matchRooms = new Map<string, any>();
@@ -199,8 +204,14 @@ export class MatchManager {
       socket.on('join-room', joinRoom);
 
       // Handle player reconnection
-      socket.on('reconnectPlayer', (data: { credential: string }) => {
-        const result = this.handleReconnect(socket, data.credential);
+      socket.on('reconnectPlayer', (data: unknown) => {
+        const payload = reconnectPayloadSchema.safeParse(data);
+        if (!payload.success) {
+          socket.emit('error', { message: 'Invalid reconnect payload' });
+          return;
+        }
+
+        const result = this.handleReconnect(socket, payload.data.credential);
         if (!result.success) {
           socket.emit('error', { message: result.message });
         }
