@@ -130,22 +130,22 @@ export class MatchManager {
     matchRooms.set(roomId, room);
   }
 
-  public joinRoom(socket: Socket, roomId: string, playerId: string, playerName: string): void {
+  public joinRoom(socket: Socket, roomId: string, playerId: string, _playerName?: string): void {
     const room = matchRooms.get(roomId);
     if (!room) {
       throw new Error(`Room ${roomId} does not exist`);
     }
-    
-    // Add player to the room
+
+    if (room.phase !== 'lobby' && !room.players.has(playerId)) {
+      throw new Error('Cannot join room - match has already started or ended');
+    }
+
+    socket.join(roomId);
     room.players.add(playerId);
-    
-    // If this is the first player, they become owner
+
     if (room.ownerPlayerId === '') {
       room.ownerPlayerId = playerId;
     }
-    
-    // Join socket.io room
-    socket.join(roomId);
   }
 
   public leaveRoom(socket: Socket, roomId: string): void {
@@ -192,14 +192,12 @@ export class MatchManager {
     this.io.on('connection', (socket: Socket) => {
       console.log('A user connected:', socket.id);
       
-      // Handle room joining 
-      socket.on('joinRoom', (data: { roomId: string, credential: string }) => {
-        const result = this.handleJoinRoom(socket, data.roomId, data.credential);
-        if (!result.success) {
-          socket.emit('error', { message: result.message });
-        }
-      });
-      
+      const joinRoom = (data?: { roomId?: unknown; credential?: unknown } | null) => {
+        this.handleJoinRoom(socket, data);
+      };
+      socket.on('joinRoom', joinRoom);
+      socket.on('join-room', joinRoom);
+
       // Handle player reconnection
       socket.on('reconnectPlayer', (data: { credential: string }) => {
         const result = this.handleReconnect(socket, data.credential);
@@ -210,29 +208,23 @@ export class MatchManager {
     });
   }
 
-  private handleJoinRoom(socket: Socket, roomId: string, credential: string): any {
-    // Validate the session using the provided credential
-    const session = this.sessionManager.validateSession(credential);
-    
-    if (!session || session.isRevoked) {
-      return { success: false, message: 'Invalid or revoked session' };
-    }
-    
-    // Verify room exists
-    let room = matchRooms.get(roomId);
-    if (!room) {
-      return { success: false, message: 'Room does not exist' };
-    }
-    
-    // Verify room is in lobby phase (only players can join during lobby phase)
-    if (room.phase !== 'lobby') {
-      return { success: false, message: 'Cannot join room - match has already started or ended' };
+  private handleJoinRoom(socket: Socket, data?: { roomId?: unknown; credential?: unknown } | null): void {
+    if (typeof data?.roomId !== 'string' || !data.roomId || typeof data.credential !== 'string' || !data.credential) {
+      socket.emit('error', { message: 'Invalid room join payload' });
+      return;
     }
 
-    // Add player to room using existing joinRoom method
-    this.joinRoom(socket, roomId, session.playerId, 'Guest Player');
-    
-    return { success: true, playerId: session.playerId };
+    const session = this.sessionManager?.validateSession(data.credential);
+    if (!session || session.isRevoked) {
+      socket.emit('error', { message: 'Invalid or revoked session' });
+      return;
+    }
+
+    try {
+      this.joinRoom(socket, data.roomId, session.playerId);
+    } catch (error) {
+      socket.emit('error', { message: error instanceof Error ? error.message : 'Could not join room' });
+    }
   }
 
   /**

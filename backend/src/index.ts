@@ -59,23 +59,6 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Handle joining a room with session validation
-  socket.on('join-room', (data: { roomId: string, credential: string, playerName: string }) => {
-    // Validate the session before allowing player to join
-    if (!sessionManager) {
-      socket.emit('error', { message: 'Authentication system not initialized' });
-      return;
-    }
-    
-    const session = sessionManager.validateSession(data.credential);
-    if (!session) {
-      socket.emit('error', { message: 'Invalid or expired session' });
-      return;
-    }
-    
-    matchManager.joinRoom(socket, data.roomId, session.playerId, data.playerName);
-  });
-
   // Handle leaving a room
   socket.on('leave-room', (data: { roomId: string, credential: string }) => {
     try {
