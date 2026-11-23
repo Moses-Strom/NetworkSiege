@@ -3,7 +3,7 @@ import { AddressInfo } from 'net';
 import path from 'path';
 import type { MatchConfig } from '../../shared';
 import { io, server } from './index';
-import { clearAllMatchRooms, getActiveMatches } from './matchManager';
+import { clearAllMatchRooms, getActiveMatches, lobbyChannel } from './matchManager';
 import { SessionManager } from './sessionManager';
 
 type TestClient = EventEmitter & { id: string; disconnect: () => void };
@@ -95,10 +95,10 @@ it('creates an empty lobby owned by the authenticated creator and returns the re
   expect([...getActiveMatches()]).toEqual([[roomId, {
     phase: 'lobby',
     ownerPlayerId: session.playerId,
-    players: new Set(),
+    players: new Map(),
     config
   }]]);
-  expect(io.sockets.sockets.get(client.id)?.rooms.has(roomId)).toBe(false);
+  expect(io.sockets.sockets.get(client.id)?.rooms.has(lobbyChannel(roomId))).toBe(false);
 });
 
 it.each([
@@ -187,14 +187,21 @@ it('ignores forged ownership fields and preserves the creator as owner when a gu
     expect(getActiveMatches().get(roomId)?.ownerPlayerId).toBe(session.playerId);
 
     const ownerRequest = { roomId, credential: session.credential };
-    const ownerInfo = nextEvent('room-info');
     client.emit('join-room', ownerRequest);
+    for (const [socket, teamSession, role] of [[client, session, 'red'], [guest, guestSession, 'blue']] as const) {
+      socket.emit('set-player-role', { roomId, ...teamSession, role });
+      socket.emit('set-ready', { roomId, ...teamSession, isReady: true });
+      const info = nextEvent('room-info', socket);
+      socket.emit('get-room-info', { roomId, credential: teamSession.credential });
+      await info;
+    }
+    const ownerInfo = nextEvent('room-info');
     client.emit('start-match', ownerRequest);
     client.emit('get-room-info', ownerRequest);
     await expect(ownerInfo).resolves.toEqual({
       roomId,
       players: [guestSession.playerId, session.playerId],
-      phase: 'active'
+      phase: 'preparation'
     });
   } finally {
     guest.disconnect();

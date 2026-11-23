@@ -2,7 +2,7 @@ import { once, EventEmitter } from 'events';
 import { AddressInfo } from 'net';
 import path from 'path';
 import { io, server } from './index';
-import { clearAllMatchRooms, getActiveMatches } from './matchManager';
+import { clearAllMatchRooms, getActiveMatches, lobbyChannel } from './matchManager';
 import { SessionManager } from './sessionManager';
 
 type TestClient = EventEmitter & { id: string; disconnect: () => void };
@@ -78,7 +78,7 @@ describe.each(['joinRoom', 'join-room'])('%s', (joinEvent) => {
     });
     client.emit('get-room-info', { roomId, credential: session.credential });
     await expect(info).resolves.toMatchObject({ roomId, players: [session.playerId] });
-    expect(io.sockets.sockets.get(client.id)?.rooms.has(roomId)).toBe(true);
+    expect(io.sockets.sockets.get(client.id)?.rooms.has(lobbyChannel(roomId))).toBe(true);
     expect(getActiveMatches().get(roomId)?.ownerPlayerId).toBe(session.playerId);
   }
 
@@ -89,7 +89,7 @@ describe.each(['joinRoom', 'join-room'])('%s', (joinEvent) => {
     expect([...io.sockets.sockets.get(client.id)!.rooms]).toEqual([client.id]);
     expect([...getActiveMatches().keys()]).toEqual([roomId]);
     expect(getActiveMatches().get(roomId)).toMatchObject({
-      players: new Set(),
+      players: new Map(),
       ownerPlayerId: session.playerId
     });
   }
@@ -115,15 +115,15 @@ describe.each(['joinRoom', 'join-room'])('%s', (joinEvent) => {
     await expectRejected({ roomId: 'missing-room', credential: session.credential }, /does not exist/i);
   });
 
-  it.each(['active', 'ended'] as const)('rejects a first-time join in an %s room', async (phase) => {
+  it.each(['preparation', 'attack', 'ended'] as const)('rejects a first-time join in an %s room', async (phase) => {
     getActiveMatches().get(roomId)!.phase = phase;
     await expectRejected({ roomId, credential: session.credential }, /started or ended/i);
   });
 
   it('allows an existing member to rejoin after the lobby phase', async () => {
     await expectJoined();
-    getActiveMatches().get(roomId)!.phase = 'active';
-    await io.sockets.sockets.get(client.id)!.leave(roomId);
+    getActiveMatches().get(roomId)!.phase = 'preparation';
+    await io.sockets.sockets.get(client.id)!.leave(lobbyChannel(roomId));
     await expectJoined();
   });
 

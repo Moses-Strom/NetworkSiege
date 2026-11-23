@@ -2,7 +2,7 @@ import { EventEmitter, once } from 'events';
 import { AddressInfo } from 'net';
 import path from 'path';
 import { io, server } from './index';
-import { clearAllMatchRooms, getActiveMatches } from './matchManager';
+import { clearAllMatchRooms, getActiveMatches, lobbyChannel } from './matchManager';
 import { SessionManager } from './sessionManager';
 
 type TestClient = EventEmitter & { id: string; disconnect: () => void };
@@ -103,8 +103,8 @@ beforeEach(async () => {
 
   owner.emit('join-room', { roomId, credential: ownerSession.credential });
   await createSession(owner);
-  expect(getActiveMatches().get(roomId)?.players).toEqual(new Set([ownerSession.playerId]));
-  expect(io.sockets.adapter.rooms.get(roomId)).toEqual(new Set([owner.id]));
+  expect([...getActiveMatches().get(roomId)!.players.keys()]).toEqual([ownerSession.playerId]);
+  expect(io.sockets.adapter.rooms.get(lobbyChannel(roomId))).toEqual(new Set([owner.id]));
 });
 
 afterEach(async () => {

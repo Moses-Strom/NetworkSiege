@@ -9,7 +9,7 @@ export const PlayerStatusSchema = z.enum(['ready', 'not-ready', 'disconnected'])
 export type PlayerStatus = z.infer<typeof PlayerStatusSchema>;
 
 // Match phase 
-export const MatchPhaseSchema = z.enum(['lobby', 'preparation', 'attack', 'breach-response', 'ended']);
+export const MatchPhaseSchema = z.enum(['lobby', 'preparation', 'attack', 'ended']);
 export type MatchPhase = z.infer<typeof MatchPhaseSchema>;
 
 // Device types in the network
@@ -62,6 +62,22 @@ export const MatchConfigSchema = z.object({
 });
 
 export type MatchConfig = z.infer<typeof MatchConfigSchema>;
+
+export interface LobbyPlayerSnapshot {
+  id: string;
+  name: string;
+  role: Role | null;
+  isReady: boolean;
+  connected: boolean;
+}
+
+export interface RoomSnapshot {
+  roomId: string;
+  ownerPlayerId: string;
+  phase: MatchPhase;
+  settings: Omit<MatchConfig, 'seed'>;
+  players: LobbyPlayerSnapshot[];
+}
 
 // Basic match schema
 export const MatchSchema = z.object({

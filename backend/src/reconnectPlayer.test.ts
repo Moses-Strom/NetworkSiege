@@ -2,7 +2,7 @@ import { once, EventEmitter } from 'events';
 import { AddressInfo } from 'net';
 import path from 'path';
 import { io, server } from './index';
-import { clearAllMatchRooms, getActiveMatches } from './matchManager';
+import { clearAllMatchRooms, getActiveMatches, lobbyChannel } from './matchManager';
 import { SessionManager } from './sessionManager';
 
 type TestClient = EventEmitter & { id: string; disconnect: () => void };
@@ -57,10 +57,23 @@ async function createActiveMatch(socket: TestClient, id: string, guest: GuestSes
 
   const request = { roomId: id, credential: guest.credential };
   socket.emit('joinRoom', request);
+  socket.emit('set-player-role', { roomId: id, ...guest, role: 'red' });
+  const partner = await connect();
+  const blue = await createSession(partner);
+  const joined = nextEvent(partner, 'room-snapshot');
+  partner.emit('join-room', { roomId: id, credential: blue.credential });
+  await joined;
+  for (const [client, player, role] of [[socket, guest, 'red'], [partner, blue, 'blue']] as const) {
+    client.emit('set-player-role', { roomId: id, ...player, role });
+    client.emit('set-ready', { roomId: id, ...player, isReady: true });
+    const info = nextEvent(client, 'room-info');
+    client.emit('get-room-info', { roomId: id, credential: player.credential });
+    await info;
+  }
+  const started = nextEvent(socket, 'room-info');
   socket.emit('start-match', request);
-  const info = nextEvent(socket, 'room-info');
   socket.emit('get-room-info', request);
-  await expect(info).resolves.toEqual({ roomId: id, players: [guest.playerId], phase: 'active' });
+  await expect(started).resolves.toEqual({ roomId: id, players: [guest.playerId, blue.playerId], phase: 'preparation' });
 }
 
 function matchMembership() {
@@ -146,11 +159,11 @@ it('reconnects a disconnected player to their own match without duplicating memb
     client.emit('reconnectPlayer', payload);
     await expect(success).resolves.toEqual({
       roomId,
-      players: [session.playerId],
-      phase: 'active',
+      players: [...getActiveMatches().get(roomId)!.players.keys()],
+      phase: 'preparation',
       playerId: session.playerId
     });
-    expect([...io.sockets.sockets.get(client.id)!.rooms]).toEqual([client.id, roomId]);
+    expect([...io.sockets.sockets.get(client.id)!.rooms]).toEqual([client.id, lobbyChannel(roomId)]);
     expect(matchMembership()).toEqual(matchesBefore);
   }
 });

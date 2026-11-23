@@ -2,7 +2,7 @@ import { once, EventEmitter } from 'events';
 import { AddressInfo } from 'net';
 import path from 'path';
 import { io, server } from './index';
-import { clearAllMatchRooms, getActiveMatches } from './matchManager';
+import { clearAllMatchRooms, getActiveMatches, lobbyChannel } from './matchManager';
 import { SessionManager } from './sessionManager';
 
 type TestClient = EventEmitter & { id: string; disconnect: () => void };
@@ -90,7 +90,7 @@ beforeEach(async () => {
   client.emit('join-room', request);
   client.emit('get-room-info', request);
   await expect(info).resolves.toMatchObject({ players: [session.playerId] });
-  expect(io.sockets.adapter.rooms.get(roomId)).toEqual(new Set([client.id]));
+  expect(io.sockets.adapter.rooms.get(lobbyChannel(roomId))).toEqual(new Set([client.id]));
   expect(getActiveMatches().get(roomId)?.ownerPlayerId).toBe(session.playerId);
 });
 
@@ -103,17 +103,18 @@ afterEach(async () => {
   clearAllMatchRooms();
 });
 
-it('leaves the Socket.IO room and retains logical membership and ownership', async () => {
+it('removes the last member and closes the room', async () => {
   const request = { roomId, credential: session.credential };
-  const matchesBefore = matchMembership();
-  const info = nextEvent('room-info');
+  const left = nextEvent('room-left');
   client.emit('leave-room', request);
-  client.emit('get-room-info', request);
+  await expect(left).resolves.toEqual({ roomId });
 
-  await expect(info).resolves.toMatchObject({ roomId, players: [session.playerId] });
+  const error = nextEvent('error');
+  client.emit('get-room-info', request);
+  await expect(error).resolves.toEqual({ message: 'Authentication required to get room info' });
   expect(io.sockets.sockets.get(client.id)?.rooms).toEqual(new Set([client.id]));
-  expect(io.sockets.adapter.rooms.has(roomId)).toBe(false);
-  expect(matchMembership()).toEqual(matchesBefore);
+  expect(io.sockets.adapter.rooms.has(lobbyChannel(roomId))).toBe(false);
+  expect(getActiveMatches().has(roomId)).toBe(false);
 });
 
 it.each([

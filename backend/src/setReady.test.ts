@@ -123,19 +123,20 @@ afterEach(async () => {
   clearAllMatchRooms();
 });
 
-it('passes both booleans from a non-owner member to the existing placeholder', async () => {
+it('lets a non-owner team member ready and unready', async () => {
   await joinRoom(guest, guestSession);
-  const before = snapshotState();
-  const serverSocket = io.sockets.sockets.get(guest.id);
-  guest.emit('set-ready', readyPayload(guestSession));
-  guest.emit('set-ready', { ...readyPayload(guestSession), isReady: false });
-  // A later reply confirms both preceding events were processed.
-  await createSession(guest);
+  const assigned = nextEvent(guest, 'room-snapshot');
+  guest.emit('set-player-role', { ...readyPayload(guestSession), role: 'blue' });
+  await assigned;
+  await createSession(owner);
 
-  expect(setPlayerReady).toHaveBeenCalledTimes(2);
-  expect(setPlayerReady).toHaveBeenNthCalledWith(1, serverSocket, roomId, guestSession.playerId, true);
-  expect(setPlayerReady).toHaveBeenNthCalledWith(2, serverSocket, roomId, guestSession.playerId, false);
-  expect(snapshotState()).toEqual(before);
+  for (const isReady of [true, false]) {
+    const snapshot = nextEvent(owner, 'room-snapshot');
+    guest.emit('set-ready', { ...readyPayload(guestSession), isReady });
+    await expect(snapshot).resolves.toMatchObject({
+      players: [expect.objectContaining({ id: ownerSession.playerId, isReady: false }), expect.objectContaining({ id: guestSession.playerId, isReady })]
+    });
+  }
 });
 
 it.each([

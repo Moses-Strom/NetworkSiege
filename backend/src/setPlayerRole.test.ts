@@ -15,7 +15,6 @@ const roomId = 'set-player-role-room';
 const invalidPayload = 'Invalid set player role payload';
 const invalidSession = 'Invalid or expired session';
 const authenticationRequired = 'Authentication required to set player role';
-const actionDenied = 'You are not authorized to set player roles';
 const clients: TestClient[] = [];
 let owner: TestClient;
 let guest: TestClient;
@@ -123,8 +122,8 @@ it.each(['roomId', 'playerId', 'credential'] as const)('requires a nonblank stri
   }
 });
 
-it('requires role to be red or blue', async () => {
-  for (const role of [undefined, null, 123, true, {}, [], '', 'spectator', 'Red', Buffer.from('red')]) {
+it('rejects unsupported roles', async () => {
+  for (const role of [undefined, null, 123, true, {}, [], '', 'observer', 'Red', Buffer.from('red')]) {
     await expectRejected(owner, [{ ...rolePayload(ownerSession), role }], invalidPayload);
   }
 });
@@ -150,8 +149,18 @@ it('rejects a room member targeting another member', async () => {
   await expectRejected(guest, [{ ...rolePayload(guestSession), playerId: ownerSession.playerId }], authenticationRequired);
 });
 
-it('preserves the existing denial for both owner and non-owner role changes', async () => {
+it('lets both the owner and a guest choose their own team', async () => {
   await joinRoom(guest, guestSession);
-  await expectRejected(owner, [rolePayload(ownerSession)], actionDenied);
-  await expectRejected(guest, [{ ...rolePayload(guestSession), role: 'blue' }], actionDenied);
+  await createSession(owner);
+  const red = nextEvent(owner, 'room-snapshot');
+  owner.emit('set-player-role', rolePayload(ownerSession));
+  await expect(red).resolves.toMatchObject({
+    players: [expect.objectContaining({ id: ownerSession.playerId, role: 'red' }), expect.objectContaining({ id: guestSession.playerId, role: null })]
+  });
+
+  const blue = nextEvent(owner, 'room-snapshot');
+  guest.emit('set-player-role', { ...rolePayload(guestSession), role: 'blue' });
+  await expect(blue).resolves.toMatchObject({
+    players: [expect.objectContaining({ id: ownerSession.playerId, role: 'red' }), expect.objectContaining({ id: guestSession.playerId, role: 'blue' })]
+  });
 });

@@ -2,7 +2,7 @@ import { EventEmitter, once } from 'events';
 import { AddressInfo } from 'net';
 import path from 'path';
 import { io, server } from './index';
-import { clearAllMatchRooms, getActiveMatches } from './matchManager';
+import { clearAllMatchRooms, getActiveMatches, lobbyChannel } from './matchManager';
 import { SessionManager } from './sessionManager';
 
 type TestClient = EventEmitter & { id: string; disconnect: () => void };
@@ -114,7 +114,7 @@ beforeEach(async () => {
     phase: 'lobby'
   });
   expect(getActiveMatches().get(roomId)?.ownerPlayerId).toBe(ownerSession.playerId);
-  expect(io.sockets.adapter.rooms.get(roomId)).toEqual(new Set([owner.id]));
+  expect(io.sockets.adapter.rooms.get(lobbyChannel(roomId))).toEqual(new Set([owner.id]));
 });
 
 afterEach(async () => {
@@ -131,11 +131,20 @@ afterEach(async () => {
 
 it('lets the lobby owner start the match and rejects a second start', async () => {
   const request = { roomId, credential: ownerSession.credential };
+  const guest = await createSession(visitor);
+  const guestRequest = { roomId, credential: guest.credential };
+  visitor.emit('join-room', guestRequest);
+  await getRoomInfo(visitor, guestRequest);
+  for (const [socket, session, role] of [[owner, ownerSession, 'red'], [visitor, guest, 'blue']] as const) {
+    socket.emit('set-player-role', { roomId, ...session, role });
+    socket.emit('set-ready', { roomId, ...session, isReady: true });
+    await getRoomInfo(socket, { roomId, credential: session.credential });
+  }
   owner.emit('start-match', request);
   await expect(getRoomInfo(owner, request)).resolves.toEqual({
     roomId,
-    players: [ownerSession.playerId],
-    phase: 'active'
+    players: [ownerSession.playerId, guest.playerId],
+    phase: 'preparation'
   });
   await expectRejected(owner, [request], notAuthorized);
 });
