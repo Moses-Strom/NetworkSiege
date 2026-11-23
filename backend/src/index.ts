@@ -25,6 +25,13 @@ const startMatchPayloadSchema = z.object({
   credential: z.string().refine((credential) => credential.trim().length > 0)
 });
 
+const setReadyPayloadSchema = z.object({
+  roomId: z.string().refine((roomId) => roomId.trim().length > 0),
+  playerId: z.string().refine((playerId) => playerId.trim().length > 0),
+  isReady: z.boolean(),
+  credential: z.string().refine((credential) => credential.trim().length > 0)
+});
+
 const getRoomInfoPayloadSchema = z.object({
   roomId: z.string().refine((roomId) => roomId.trim().length > 0),
   credential: z.string().refine((credential) => credential.trim().length > 0)
@@ -150,22 +157,29 @@ io.on('connection', (socket) => {
   });
 
   // Handle setting player ready status
-  socket.on('set-ready', (data: { roomId: string, playerId: string, isReady: boolean, credential: string }) => {
+  socket.on('set-ready', (data: unknown) => {
+    const payload = setReadyPayloadSchema.safeParse(data);
+    if (!payload.success) {
+      socket.emit('error', { message: 'Invalid set ready payload' });
+      return;
+    }
+
+    const { roomId, playerId, isReady, credential } = payload.data;
     try {
       // Validate session first
-      const session = sessionManager.validateSession(data.credential);
+      const session = sessionManager.validateSession(credential);
       if (!session) {
         socket.emit('error', { message: 'Invalid or expired session' });
         return;
       }
       
-      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId, sessionManager);
+      const authResult = validatePlayerAuthorization(credential, roomId, playerId, sessionManager);
       if (!authResult || !authResult.isValid) {
         socket.emit('error', { message: 'Authentication required to set ready status' });
         return;
       }
       
-      matchManager.setPlayerReady(socket, data.roomId, data.playerId, data.isReady);
+      matchManager.setPlayerReady(socket, roomId, playerId, isReady);
     } catch (error: any) {
       socket.emit('error', { message: error.message });
     }
