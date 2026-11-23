@@ -25,6 +25,11 @@ const startMatchPayloadSchema = z.object({
   credential: z.string().refine((credential) => credential.trim().length > 0)
 });
 
+const getRoomInfoPayloadSchema = z.object({
+  roomId: z.string().refine((roomId) => roomId.trim().length > 0),
+  credential: z.string().refine((credential) => credential.trim().length > 0)
+});
+
 // Create Express app and HTTP server
 const app = express();
 const server = http.createServer(app);
@@ -167,22 +172,29 @@ io.on('connection', (socket) => {
   });
 
   // Handle getting room info
-  socket.on('get-room-info', (data: { roomId: string, credential: string }) => {
+  socket.on('get-room-info', (data: unknown) => {
+    const payload = getRoomInfoPayloadSchema.safeParse(data);
+    if (!payload.success) {
+      socket.emit('error', { message: 'Invalid room info payload' });
+      return;
+    }
+
+    const { roomId, credential } = payload.data;
     try {
       // Validate session first
-      const session = sessionManager.validateSession(data.credential);
+      const session = sessionManager.validateSession(credential);
       if (!session) {
         socket.emit('error', { message: 'Invalid or expired session' });
         return;
       }
       
-      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId, sessionManager);
+      const authResult = validatePlayerAuthorization(credential, roomId, session.playerId, sessionManager);
       if (!authResult || !authResult.isValid) {
         socket.emit('error', { message: 'Authentication required to get room info' });
         return;
       }
       
-      matchManager.getMatchInfo(socket, data.roomId);
+      matchManager.getMatchInfo(socket, roomId);
     } catch (error: any) {
       socket.emit('error', { message: error.message });
     }
