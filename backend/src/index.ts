@@ -15,6 +15,11 @@ const createRoomPayloadSchema = z.object({
   config: MatchConfigSchema
 });
 
+const leaveRoomPayloadSchema = z.object({
+  roomId: z.string().refine((roomId) => roomId.trim().length > 0),
+  credential: z.string().refine((credential) => credential.trim().length > 0)
+});
+
 // Create Express app and HTTP server
 const app = express();
 const server = http.createServer(app);
@@ -74,25 +79,27 @@ io.on('connection', (socket) => {
   });
 
   // Handle leaving a room
-  socket.on('leave-room', (data: { roomId: string, credential: string }) => {
-    try {
-      // Validate session first
-      const session = sessionManager.validateSession(data.credential);
-      if (!session) {
-        socket.emit('error', { message: 'Invalid or expired session' });
-        return;
-      }
-      
-      const authResult = validatePlayerAuthorization(data.credential, data.roomId, session.playerId, sessionManager);
-      if (!authResult || !authResult.isValid) {
-        socket.emit('error', { message: 'Authentication required to leave room' });
-        return;
-      }
-      
-      matchManager.leaveRoom(socket, data.roomId);
-    } catch (error: any) {
-      socket.emit('error', { message: error.message });
+  socket.on('leave-room', (data: unknown) => {
+    const payload = leaveRoomPayloadSchema.safeParse(data);
+    if (!payload.success) {
+      socket.emit('error', { message: 'Invalid room leave payload' });
+      return;
     }
+
+    const { roomId, credential } = payload.data;
+    const session = sessionManager.validateSession(credential);
+    if (!session) {
+      socket.emit('error', { message: 'Invalid or expired session' });
+      return;
+    }
+
+    const room = matchManager.getMatchRoom(roomId);
+    if (!room?.players.has(session.playerId)) {
+      socket.emit('error', { message: 'Authentication required to leave room' });
+      return;
+    }
+
+    matchManager.leaveRoom(socket, roomId);
   });
 
   // Handle starting a match
