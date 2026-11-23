@@ -2,11 +2,18 @@ import express from 'express';
 import http from 'http';
 import { Server } from 'socket.io';
 import path from 'path';
+import { z } from 'zod';
+import { MatchConfigSchema } from '../../shared';
 
 // Import match manager and session manager
 import { MatchManager } from './matchManager';
 import { SessionManager } from './sessionManager';
 import { validatePlayerAuthorization, checkActionAuthorization } from './matchManager';
+
+const createRoomPayloadSchema = z.object({
+  roomId: z.string().refine((roomId) => roomId.trim().length > 0),
+  config: MatchConfigSchema
+});
 
 // Create Express app and HTTP server
 const app = express();
@@ -50,12 +57,19 @@ io.on('connection', (socket) => {
   });
 
   // Handle room creation
-  socket.on('create-room', (data: { roomId: string, config: any }) => {
+  socket.on('create-room', (data: unknown) => {
+    const payload = createRoomPayloadSchema.safeParse(data);
+    if (!payload.success) {
+      socket.emit('error', { message: 'Invalid room creation payload' });
+      return;
+    }
+
+    const { roomId, config } = payload.data;
     try {
-      matchManager.createRoom(data.roomId, data.config);
-      socket.emit('room-created', { roomId: data.roomId });
-    } catch (error: any) {
-      socket.emit('error', { message: error.message });
+      matchManager.createRoom(roomId, config);
+      socket.emit('room-created', { roomId });
+    } catch (error) {
+      socket.emit('error', { message: error instanceof Error ? error.message : 'Could not create room' });
     }
   });
 

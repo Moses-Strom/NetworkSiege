@@ -47,7 +47,17 @@ describe.each(['joinRoom', 'join-room'])('%s', (joinEvent) => {
     }
 
     const created = nextEvent('room-created');
-    client.emit('create-room', { roomId, config: {} });
+    client.emit('create-room', {
+      roomId,
+      config: {
+        maxRedPlayers: 1,
+        maxBluePlayers: 1,
+        maxSpectators: 0,
+        difficulty: 'normal',
+        durationMinutes: 30,
+        seed: 'integration-test'
+      }
+    });
     await created;
   });
 

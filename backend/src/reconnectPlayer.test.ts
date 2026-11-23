@@ -41,7 +41,17 @@ async function createSession(socket: TestClient): Promise<GuestSession> {
 
 async function createActiveMatch(socket: TestClient, id: string, guest: GuestSession): Promise<void> {
   const created = nextEvent(socket, 'room-created');
-  socket.emit('create-room', { roomId: id, config: {} });
+  socket.emit('create-room', {
+    roomId: id,
+    config: {
+      maxRedPlayers: 1,
+      maxBluePlayers: 1,
+      maxSpectators: 0,
+      difficulty: 'normal',
+      durationMinutes: 30,
+      seed: 'integration-test'
+    }
+  });
   await created;
 
   const request = { roomId: id, credential: guest.credential };
