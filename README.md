@@ -26,89 +26,26 @@ The backend is built using:
 3. Project configuration files (package.json, tsconfig.json)
 4. Initial test setup with Jest
 
-## Frontend Setup
-
-The frontend is a React application that will:
-- Connect to the multiplayer backend 
-- Display network map and device information
-- Show security event feeds
-- Handle user interactions for gameplay
-
 ## Getting Started
 
-### Prerequisites
-- Node.js >= 26.0.0
+Use Node.js 26 or later. From the repository root, install dependencies, build the lobby, and start the local server.
 
-### Backend Development
 ```bash
-cd backend
-npm install
-npm run dev
+npm --prefix shared ci
+npm --prefix backend ci
+npm --prefix frontend ci
+npm --prefix frontend run build
+npm --prefix backend run build
+npm --prefix backend start
 ```
 
-The server will start on port 3001.
+Open the [local lobby](http://127.0.0.1:3001). Create a room and use its code to join from a separate browser profile or private window. After every player selects a role and both teams have connected, ready members, the owner can start Preparation.
 
-### Frontend Development
-```bash
-cd frontend
-npm install
-npm start
-```
+For development, run `npm --prefix backend run dev` and `npm --prefix frontend start` in separate terminals. The React development server connects to `http://127.0.0.1:3001` by default. Set `REACT_APP_BACKEND_URL` before starting or building the frontend to use another backend URL.
 
 ## Project Status
 
-This is the beginning of Milestone 1 implementation. The multiplayer foundation has been established with:
-- Server architecture and basic Socket.IO setup 
-- Shared schemas for players, matches, devices, events, actions
-- Basic validation using Zod
-
-### Security Implementation (Task 1C-C Recovery)
-
-The authorization system has been successfully recovered. All tests pass including those related to role-based access control:
-- Red player + red-only action = ALLOW
-- Blue player + blue-only action = ALLOW
-- Red player + blue-only action = DENY
-- Blue player + red-only action = DENY
-- Spectator + red-only action = DENY
-- Spectator + blue-only action = DENY
-- Player without a role + team-specific action = DENY
-- Unauthorized players cannot modify game state
-
-The recovery ensures that:
-1. Players are authorized using their trusted server-side roles, not client-supplied roles
-2. Role separation is enforced correctly for all scenarios
-3. All existing authentication and authorization protections remain intact
-
-### Current Development Progress
-
-- Session authentication system fully functional with secure credential handling
-- Match management system operational 
-- Player reconnection support is planned for Task 1C-C1
-
-## Known Limitations
-
-- Session credentials are stored in memory (in production, implement SQLite persistence)
-- Reconnection functionality has not yet been implemented
-
-## Next Planned Development Tasks
-
-1. **Task 1C-C1: Secure Player Reconnection**
-   - Allow authenticated players who temporarily disconnect to reconnect to their existing multiplayer match 
-   - Preserve server-issued player identity, team assignment, and match membership
-   - Prevent duplicate player records during reconnection
-   - Enforce team capacity restrictions on reconnection
-   - Prevent unauthorized access to other matches
-   - Rejoin correct Socket.IO room after successful authorization
-   - Restore access to current match state
-
-2. **Task 1C-C2: Session Management Enhancements**
-   - Implement credential rotation
-   - Add SQLite persistence for sessions
-   - Enhanced session cleanup and expiration handling
-
-3. **Task 1C-D: Match State Synchronization**
-   - Improve game state synchronization across players
-   - Implement proper event replay for reconnecting players
+The lobby uses server-issued guest identities and authoritative room snapshots. Refreshing the page restores a valid guest's room, role, and readiness. The server stores sessions and rooms in memory, so restarting it clears them. The match currently reaches Preparation. See [TASKS.md](TASKS.md) for implementation status and remaining milestones.
 
 ## Architecture Overview
 

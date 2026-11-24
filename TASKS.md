@@ -1,6 +1,6 @@
 # Implementation tasks
 
-The multiplayer lobby backend milestone was verified on 22 November 2026. Unchecked items cover the browser lobby and subsequent milestones. See [development direction](docs/DEVELOPMENT_DIRECTION.md) for ordering and [GAME_DESIGN.md](docs/GAME_DESIGN.md) for detailed gameplay requirements.
+The multiplayer lobby backend was verified on 22 November 2026 and the React lobby on 23 November 2026. See [development direction](docs/DEVELOPMENT_DIRECTION.md) for ordering and [GAME_DESIGN.md](docs/GAME_DESIGN.md) for detailed gameplay requirements.
 
 ## Verified existing pieces
 
@@ -8,13 +8,13 @@ The multiplayer lobby backend milestone was verified on 22 November 2026. Unchec
 - [x] Guest credential creation, hash storage, validation, expiry, and revocation exist (backend/src/sessionManager.ts); rotation is broken.
 - [x] Authenticated room creation, ownership, and a lobby member lifecycle exist (backend/src/matchManager.ts).
 - [x] Shared domain schemas and lobby snapshot types exist (shared/src/types.ts). Lobby handlers consume the role and configuration schemas.
-- [x] React scaffold and local map/device/event prototypes exist (frontend/src/App.tsx and components); the active App.js is the starter screen.
-- [x] Backend and shared builds and the backend no-emit check passed. The complete backend suite passed 205 tests across 13 suites, including real Socket.IO clients and direct HTTP startup.
+- [x] React uses the TypeScript lobby entry at frontend/src/App.tsx. The local map, device, and event prototypes remain in frontend/src/components.
+- [x] Frontend, backend, and shared builds passed, as did the frontend and backend no-emit checks. The frontend passed three lobby tests, including rejection of a connected room member's credential. The complete backend suite passed 205 tests across 13 suites, including real Socket.IO clients and direct HTTP startup.
 
 ## Runnable foundation and protocol
 
 - [x] Verify explicit backend startup, importing without a listener, and direct HTTP startup on the configured port.
-- [ ] Repair the frontend build and select the React lobby entry. The current build fails with TS7016 because React declarations are missing. The existing prototype also passes incomplete or null device data to EnhancedDevicePanel.
+- [x] Repair the frontend build and select the React lobby entry. React declarations and the compatible TypeScript toolchain are recorded in the frontend lockfile. The starter App.js was removed.
 - [x] Route `join-room` and `joinRoom` through the same handler. Real clients verify lobby restrictions and rejection of nonexistent rooms.
 - [x] Validate join, reconnect, creation, leave, room reads, role changes, readiness, and start payloads. Tests cover malformed input and unchanged state on rejection.
 - [x] Authenticate room creation. Real Socket.IO tests verify that only a valid session can create a room, authentication failures preserve room and socket state, and ownership stays with the authenticated creator when another player joins first.
@@ -29,7 +29,7 @@ The multiplayer lobby backend milestone was verified on 22 November 2026. Unchec
 - [x] Share the canonical Lobby → Preparation → Attack → Ended phase names and enter Preparation on a successful start.
 - [ ] Drive Preparation → Attack → Ended with authoritative timing and gameplay outcomes.
 - [x] Publish the shared `room-snapshot` to authorized members after join, reconnect, assignment, readiness, start, leave, and disconnect. The snapshot includes the roster, owner, phase, and public settings. The existing `get-room-info` and `reconnectPlayer` replies retain their shapes and also deliver a snapshot. `room-left` acknowledges an explicit leave.
-- [ ] Add browser session/socket lifecycle and minimal lobby UI for joining, team selection, readying, and starting. Consume `room-snapshot` as the source of roster and phase state, then verify with two browser sessions. **Next milestone.**
+- [x] Add browser guest sessions and a lobby for creating, joining, team selection, readying, starting, and leaving. The UI consumes `room-snapshot` as the source of roster, settings, and phase. Automated headless Chrome checks against the production build and real backend verified distinct guests, role capacities, synchronized readiness, owner start, concurrent room isolation, refresh and reconnect, stale socket replacement, invalid credential recovery, and a narrow viewport.
 - [x] Verify synchronized snapshots and isolation with real clients in two concurrent rooms, including different team limits and exclusion of unauthorized sockets from broadcasts (`backend/src/lobby.test.ts`).
 
 ## Identity, reconnection, and persistence

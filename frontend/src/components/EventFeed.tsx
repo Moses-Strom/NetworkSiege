@@ -57,7 +57,7 @@ const EventFeed: React.FC = () => {
     // Simulate new events being added periodically
     const interval = setInterval(() => {
       // Define different event types with their probabilities
-      const eventTypeWeights = [
+      const eventTypeWeights: { type: SecurityEvent['type']; weight: number }[] = [
         { type: 'alert', weight: 15 },
         { type: 'warning', weight: 20 },
         { type: 'info', weight: 10 },
@@ -74,7 +74,7 @@ const EventFeed: React.FC = () => {
       const totalWeight = eventTypeWeights.reduce((sum, item) => sum + item.weight, 0);
       let random = Math.floor(Math.random() * totalWeight);
       
-      let selectedEvent: { type: string; weight: number };
+      let selectedEvent = eventTypeWeights[0];
       for (const item of eventTypeWeights) {
         if (random < item.weight) {
           selectedEvent = item;
@@ -86,11 +86,11 @@ const EventFeed: React.FC = () => {
       const newEvent: SecurityEvent = {
         id: `${Date.now()}`,
         timestamp: new Date().toLocaleString(),
-        type: selectedEvent.type as any,
+        type: selectedEvent.type,
         device: ['Firewall', 'Web Server', 'Database Server', 'Logging Server', 'DNS Server', 'Proxy Server', 'Authentication Server', 'IDS Sensor'][Math.floor(Math.random() * 8)],
         message: `Generated security event of type ${selectedEvent.type} for device`,
         severity: Math.floor(Math.random() * 5) + 1,
-        category: ['network', 'application', 'system', 'user', 'security', 'malware', 'intrusion'][Math.floor(Math.random() * 7)],
+        category: (['network', 'application', 'system', 'user', 'security', 'malware', 'intrusion'] as const)[Math.floor(Math.random() * 7)],
       };
 
       // Add source/destination for certain events

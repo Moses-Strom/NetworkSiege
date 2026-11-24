@@ -4,8 +4,9 @@
     "lib": [
       "dom",
       "dom.iterable",
-      "es6"
+      "es2017"
     ],
+    "types": [],
     "allowJs": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
@@ -21,6 +22,7 @@
     "jsx": "react-jsx"
   },
   "include": [
-    "src"
+    "src/**/*.ts",
+    "src/**/*.tsx"
   ]
 }
