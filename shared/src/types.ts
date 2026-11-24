@@ -57,9 +57,12 @@ export const MatchConfigSchema = z.object({
   maxBluePlayers: z.number().int().positive(),
   maxSpectators: z.number().int().nonnegative(),
   difficulty: z.enum(['normal', 'hard']),
-  durationMinutes: z.number().int().positive(),
-  seed: z.string().min(1),
-});
+  durationMinutes: z.number().int().min(1).max(1440),
+  seed: z.string().min(1).max(128),
+  ruleset: z.enum(['operational', 'classic']).optional(),
+  preparationSeconds: z.number().int().min(5).max(3600).optional(),
+}).refine(({ durationMinutes, preparationSeconds }) => preparationSeconds === undefined ||
+  preparationSeconds < durationMinutes * 60, { path: ['preparationSeconds'], message: 'Preparation must end before the match deadline' });
 
 export type MatchConfig = z.infer<typeof MatchConfigSchema>;
 
@@ -77,6 +80,100 @@ export interface RoomSnapshot {
   phase: MatchPhase;
   settings: Omit<MatchConfig, 'seed'>;
   players: LobbyPlayerSnapshot[];
+}
+
+export const SimulationActionSchema = z.object({
+  roomId: z.string().min(1).max(256),
+  credential: z.string().regex(/^[0-9a-f]{64}$/),
+  action: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('terminal'), deviceId: z.string().min(1).max(32), command: z.string().min(1).max(512) }).strict(),
+    z.object({ kind: z.literal('incident'), incidentId: z.enum(['web-disruption', 'account-activity', 'config-drift']) }).strict()
+  ])
+}).strict();
+
+export type SimulationRequest = z.infer<typeof SimulationActionSchema>;
+export type SimulationAction = SimulationRequest['action'];
+export type IncidentId = Extract<SimulationAction, { kind: 'incident' }>['incidentId'];
+export type GameplayPhase = Exclude<MatchPhase, 'lobby'>;
+
+export interface SimulationEvent {
+  id: number;
+  at: number;
+  deviceId: string | null;
+  unit: string;
+  kind: 'phase' | 'service' | 'incident' | 'defense' | 'objective';
+  severity: EventSeverity;
+  message: string;
+}
+
+export interface TerminalResult {
+  prompt: string;
+  cwd: string;
+  output: string;
+  exitCode: number;
+  clear?: true;
+}
+
+export interface RequiredServiceStatus {
+  id: string;
+  name: string;
+  available: boolean;
+  uptimePercent: number;
+  availableMs: number;
+  observedMs: number;
+}
+
+export interface ObjectiveView {
+  id: IncidentId;
+  title: string;
+  description: string;
+  outcome: 'available' | 'pending' | 'completed' | 'contained' | 'expired' | 'exhausted';
+  resolvesAt?: number;
+}
+
+export interface SimulationSnapshot {
+  roomId: string;
+  scenario: string;
+  phase: GameplayPhase;
+  role: Role;
+  serverNow: number;
+  phaseEndsAt: number;
+  matchEndsAt: number;
+  segments: { id: string; name: string; cidr: string }[];
+  devices: {
+    id: string;
+    name: string;
+    os?: string;
+    status: 'operational' | 'degraded' | 'offline';
+    interfaces: { name: string; address: string; segment: string }[];
+    services?: { unit: string; port: number; running: boolean; available: boolean }[];
+    terminal?: { user: string; cwd: string; host?: string };
+    firewall?: string;
+  }[];
+  links: { from: string; to: string; probe: 'ICMP' | 'HTTP'; reachable: boolean }[];
+  events: SimulationEvent[];
+  requiredServices: RequiredServiceStatus[];
+  score?: { blue?: number; red?: number };
+  objectives?: ObjectiveView[];
+  monitoringOnline?: boolean;
+  alert?: string;
+  guidance?: { text: string; done: boolean }[];
+  operational?: true;
+  assignedObjective?: IncidentId;
+  objectiveNotice?: string;
+  debrief?: {
+    winner: 'blue' | 'red' | 'tie';
+    availabilityPoints: number;
+    recoveryPoints: number;
+    objectivePoints: number;
+    preventionPoints?: number;
+    timelineTruncated: boolean;
+  };
+}
+
+export interface SimulationReply {
+  roomId: string;
+  result?: TerminalResult;
 }
 
 // Basic match schema

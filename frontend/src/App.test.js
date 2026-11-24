@@ -41,6 +41,183 @@ function mockSocket() {
 
 beforeEach(() => sessionStorage.clear());
 
+const stamp = 1_800_000_000_000;
+const blueRoom = {
+  ...room, phase: 'preparation',
+  players: [{ ...owner, role: 'blue', isReady: true }, { ...teammate, role: 'red' }],
+};
+const exercise = {
+  roomId: room.roomId, phase: 'preparation', role: 'blue', scenario: 'Small Business Portal',
+  serverNow: stamp, phaseEndsAt: stamp + 15000, matchEndsAt: stamp + 60000,
+  segments: [
+    { id: 'application', name: 'Application', cidr: '192.0.2.0/24' },
+    { id: 'operations', name: 'Operations', cidr: '198.51.100.0/24' },
+  ],
+  devices: [
+    {
+      id: 'web-01', name: 'web-01', os: 'Debian GNU/Linux', status: 'operational',
+      interfaces: [{ name: 'eth0', address: '192.0.2.20', segment: 'application' }],
+      services: [{ unit: 'nginx', port: 80, running: true, available: true }],
+      terminal: { user: 'operator', cwd: '/home/operator' },
+    },
+    {
+      id: 'dns-01', name: 'dns-01', status: 'operational',
+      interfaces: [{ name: 'eth0', address: '198.51.100.53', segment: 'operations' }],
+      terminal: { user: 'operator', cwd: '/home/operator' },
+    },
+  ],
+  links: [{ from: 'web-01', to: 'dns-01', probe: 'ICMP', reachable: true }],
+  events: [],
+  requiredServices: [{ id: 'web-01/nginx', name: 'Customer portal', available: true, uptimePercent: 100, observedMs: 0 }],
+  score: { blue: 0 },
+};
+
+function enterExercise(receive, snapshot, view) {
+  render(<App />);
+  receive('connect');
+  receive('session-created', guest);
+  fireEvent.change(screen.getByLabelText('Room code'), { target: { value: room.roomId } });
+  fireEvent.click(screen.getByRole('button', { name: 'Join room' }));
+  receive('room-snapshot', snapshot);
+  expect(screen.getByText('Loading simulation…')).toBeInTheDocument();
+  receive('simulation-snapshot', view);
+}
+
+test('redeems private invitations through socket authentication and restricts room entry to the grant', () => {
+  const { socket, receive } = mockSocket();
+  render(<App />);
+  receive('connect_error', { message: 'An approved invitation is required' });
+  expect(screen.queryByRole('button', { name: 'Create room' })).not.toBeInTheDocument();
+  const invitation = 'e'.repeat(64);
+  fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: invitation } });
+  fireEvent.click(screen.getByRole('button', { name: 'Redeem invitation' }));
+  const { auth } = io.mock.calls.at(-1)[1];
+  const handshake = jest.fn();
+  auth(handshake);
+  expect(handshake).toHaveBeenCalledWith({ invitation });
+  receive('connect');
+  receive('private-access', { roomId: room.roomId, host: false });
+  receive('session-created', guest);
+  expect(screen.queryByRole('button', { name: 'Create room' })).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Room code')).toHaveValue(room.roomId);
+  expect(screen.getByLabelText('Room code')).toHaveAttribute('readonly');
+  fireEvent.click(screen.getByRole('button', { name: 'Join room' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('join-room', { roomId: room.roomId, credential: guest.credential });
+  auth(handshake);
+  expect(handshake).toHaveBeenLastCalledWith({ credential: guest.credential });
+});
+
+test('operates the selected virtual machine, preserves command history and renders a server debrief', () => {
+  const { socket, receive } = mockSocket();
+  enterExercise(receive, blueRoom, exercise);
+  fireEvent.click(screen.getByRole('button', { name: 'Network' }));
+  expect(screen.getByRole('heading', { name: 'Network topology' })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Exercise objectives' })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /dns-01/ }));
+  expect(screen.getByRole('heading', { name: 'dns-01' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Terminal' }));
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Virtual consoles' })).getByRole('button', { name: 'dns-01' }));
+  const input = screen.getByRole('textbox', { name: 'Virtual command' });
+  const output = screen.getByRole('log', { name: 'Terminal output' });
+  fireEvent.change(input, { target: { value: 'hostn' } });
+  fireEvent.keyDown(input, { key: 'Tab' });
+  expect(input).toHaveValue('hostname ');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(socket.emit).toHaveBeenLastCalledWith('simulation-action', {
+    roomId: room.roomId, credential: guest.credential, action: { kind: 'terminal', deviceId: 'dns-01', command: 'hostname' },
+  });
+  expect(input).toHaveAttribute('readonly');
+  receive('simulation-reply', { roomId: 'another-room', result: { output: 'Unrelated', exitCode: 0, cwd: '/home/operator' } });
+  expect(output).not.toHaveTextContent('Unrelated');
+  receive('simulation-reply', { roomId: room.roomId, result: { output: 'dns-01', exitCode: 0, cwd: '/home/operator' } });
+  expect(output).toHaveTextContent('dns-01');
+  fireEvent.keyDown(input, { key: 'ArrowUp' });
+  expect(input).toHaveValue('hostname');
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  expect(input).toHaveValue('');
+  fireEvent.change(input, { target: { value: 'incomplete' } });
+  fireEvent.keyDown(input, { key: 'c', ctrlKey: true });
+  expect(input).toHaveValue('');
+  expect(output).toHaveTextContent('^C');
+  fireEvent.keyDown(input, { key: 'l', ctrlKey: true });
+  expect(output).not.toHaveTextContent('dns-01');
+
+  receive('room-snapshot', { ...blueRoom, phase: 'attack' });
+  const incident = { id: 4, at: stamp + 16000, deviceId: 'web-01', unit: 'nginx', severity: 'warning', kind: 'incident',
+    message: 'nginx stopped unexpectedly' };
+  const attack = {
+    ...exercise, phase: 'attack', phaseEndsAt: exercise.matchEndsAt, serverNow: stamp + 16000, events: [incident],
+    requiredServices: [{ ...exercise.requiredServices[0], available: false, uptimePercent: 90, observedMs: 1000 }],
+  };
+  receive('simulation-snapshot', attack);
+  fireEvent.click(screen.getByRole('button', { name: 'Network' }));
+  expect(screen.getByRole('heading', { name: 'dns-01' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Monitoring' }));
+  expect(within(screen.getByRole('region', { name: 'Monitoring' })).getByText(incident.message)).toBeInTheDocument();
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search events' }), { target: { value: 'missing' } });
+  expect(screen.queryByText(incident.message)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+  expect(within(screen.getByRole('region', { name: 'Required services' })).getByText('Unavailable')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Terminal' }));
+  expect(input).toBeVisible();
+  fireEvent.change(input, { target: { value: 'invalid' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  receive('simulation-reply', { roomId: room.roomId, result: { output: 'Command not supported', exitCode: 1, cwd: '/home/operator' } });
+  expect(output).toHaveTextContent('Exit status 1');
+  fireEvent.change(input, { target: { value: 'clear' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  receive('simulation-reply', { roomId: room.roomId, result: { output: '', exitCode: 0, cwd: '/home/operator', clear: true } });
+  expect(output).not.toHaveTextContent('Command not supported');
+  fireEvent.keyDown(input, { key: 'ArrowUp' });
+  expect(input).toHaveValue('clear');
+
+  receive('room-snapshot', { ...blueRoom, phase: 'ended' });
+  receive('simulation-snapshot', {
+    ...attack, phase: 'ended', devices: exercise.devices.map((device) => ({ ...device, terminal: undefined })),
+    score: { blue: 61, red: 30 },
+    debrief: { winner: 'blue', availabilityPoints: 51, recoveryPoints: 10, objectivePoints: 30 },
+  });
+  expect(screen.getByRole('heading', { name: 'Match debrief' })).toBeInTheDocument();
+  expect(screen.getByText('Blue team wins')).toBeInTheDocument();
+  expect(screen.getByText(/51 availability points and 10 recovery points/)).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Event timeline' })).toBeInTheDocument();
+  expect(screen.queryByRole('textbox', { name: 'Virtual command' })).not.toBeInTheDocument();
+});
+
+test('uses phase- and role-filtered operations with server rejection and connection recovery', () => {
+  const { socket, receive } = mockSocket();
+  const prep = { ...blueRoom, players: [{ ...owner, isReady: true }, teammate] };
+  const terminalFree = { ...exercise.devices[0], terminal: undefined };
+  const objective = { id: 'web-disruption', title: 'Portal interruption', description: 'Simulated exercise', outcome: 'available' };
+  const redView = { ...exercise, role: 'red', devices: [terminalFree], objectives: [objective], score: { red: 0 } };
+  enterExercise(receive, prep, redView);
+  const button = screen.getByRole('button', { name: 'Simulate portal interruption' });
+  expect(button).toBeDisabled();
+  expect(screen.queryByRole('textbox', { name: 'Virtual command' })).not.toBeInTheDocument();
+  const attack = { ...redView, phase: 'attack' };
+  receive('room-snapshot', { ...prep, phase: 'attack' });
+  receive('simulation-snapshot', attack);
+  expect(button).toBeEnabled();
+  fireEvent.click(button);
+  expect(socket.emit).toHaveBeenLastCalledWith('simulation-action', {
+    roomId: room.roomId, credential: guest.credential, action: { kind: 'incident', incidentId: 'web-disruption' },
+  });
+  receive('error', { message: 'Exercise prerequisites are currently unmet' });
+  expect(screen.getByRole('alert')).toHaveTextContent('Exercise prerequisites are currently unmet');
+  expect(button).toBeEnabled();
+  receive('session-replaced', { roomId: room.roomId });
+  expect(screen.getByRole('alert')).toHaveTextContent('This guest session connected elsewhere');
+  expect(screen.queryByRole('button', { name: 'Simulate portal interruption' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+  receive('connect');
+  expect(socket.emit).toHaveBeenLastCalledWith('reconnectPlayer', { credential: guest.credential });
+  receive('room-snapshot', { ...prep, phase: 'attack' });
+  receive('simulation-snapshot', { ...attack, objectives: [{ ...objective, outcome: 'contained' }] });
+  receive('reconnect-success', { roomId: room.roomId, playerId: guest.playerId });
+  expect(screen.getByText('Contained')).toBeInTheDocument();
+});
+
 test('waits for authoritative room updates and only enables start once the roster is ready', () => {
   const { socket, receive } = mockSocket();
   render(<App />);

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import type { MatchConfig, Role, RoomSnapshot } from '../../shared/src/types';
+import type {
+  MatchConfig, Role, RoomSnapshot, SimulationAction, SimulationReply, SimulationRequest, SimulationSnapshot, TerminalResult,
+} from '../../shared/src/types';
 
 declare const process: {
   env: { NODE_ENV: string; REACT_APP_BACKEND_URL?: string };
 };
 
+type PrivateGrant = { roomId: string; host: boolean };
 type GuestSession = { playerId: string; credential: string };
 type Connection = 'connecting' | 'restoring' | 'online' | 'offline';
 type RoomRequest = { roomId: string; credential: string };
@@ -13,11 +16,15 @@ type PlayerRequest = RoomRequest & { playerId: string };
 type JoinDetails = { roomId: string; playerName?: string };
 
 interface ServerEvents {
+  'private-access': (grant: PrivateGrant) => void;
   'session-created': (session: GuestSession) => void;
   'room-created': (result: { roomId: string }) => void;
   'room-left': (result: { roomId: string }) => void;
   'room-snapshot': (snapshot: RoomSnapshot) => void;
   'reconnect-success': (result: { roomId: string; playerId: string }) => void;
+  'session-replaced': (result: { roomId: string }) => void;
+  'simulation-snapshot': (snapshot: SimulationSnapshot) => void;
+  'simulation-reply': (reply: SimulationReply) => void;
   error: (result: { message: string }) => void;
 }
 
@@ -30,13 +37,17 @@ interface ClientEvents {
   'start-match': (request: RoomRequest) => void;
   'set-player-role': (request: PlayerRequest & { role: Role }) => void;
   'set-ready': (request: PlayerRequest & { isReady: boolean }) => void;
+  'simulation-action': (request: SimulationRequest) => void;
 }
+
+export type TerminalEntry = { command: string; result: TerminalResult };
 
 type Pending =
   | { kind: 'session' | 'restore' }
   | ({ kind: 'create' } & JoinDetails)
   | { kind: 'join' | 'leave'; roomId: string }
-  | { kind: 'update'; matches: (snapshot: RoomSnapshot) => boolean };
+  | { kind: 'update'; matches: (snapshot: RoomSnapshot) => boolean }
+  | { kind: 'simulation'; roomId: string; action: SimulationAction };
 
 interface LobbyActions {
   createRoom: (roomId: string, name: string, config: MatchConfig) => void;
@@ -45,7 +56,9 @@ interface LobbyActions {
   startMatch: () => void;
   setRole: (role: Role) => void;
   setReady: (isReady: boolean) => void;
+  simulate: (action: SimulationAction) => void;
   reconnect: () => void;
+  redeem: (invitation: string) => void;
 }
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL ||
@@ -75,20 +88,32 @@ export function useLobby() {
   const [connection, setConnection] = useState<Connection>('connecting');
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
+  const [simulation, setSimulation] = useState<SimulationSnapshot | null>(null);
+  const [terminalHistory, setTerminalHistory] = useState<Record<string, TerminalEntry[]>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [inviteRequired, setInviteRequired] = useState(false);
+  const [privateGrant, setPrivateGrant] = useState<PrivateGrant>();
   const actions = useRef<LobbyActions | null>(null);
 
   useEffect(() => {
-    const socket: Socket<ServerEvents, ClientEvents> = io(backendUrl, { autoConnect: false });
     let session = readSession();
+    let invitation = '';
+    const socket: Socket<ServerEvents, ClientEvents> = io(backendUrl, {
+      autoConnect: false,
+      auth: (callback) => callback(session ? { credential: session.credential } : invitation ? { invitation } : {}),
+    });
     let activeRoom: RoomSnapshot | null = null;
     let pending: Pending | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let online = false;
 
     function showRoom(room: RoomSnapshot | null) {
+      if (room?.roomId !== activeRoom?.roomId) {
+        setSimulation(null);
+        setTerminalHistory({});
+      }
       activeRoom = room;
       setSnapshot(room);
     }
@@ -153,7 +178,10 @@ export function useLobby() {
       socket.emit('join-room', { ...details, credential });
     }
 
+    socket.on('private-access', setPrivateGrant);
     socket.on('connect', () => {
+      invitation = '';
+      setInviteRequired(false);
       setError('');
       if (session) {
         setPlayerId(session.playerId);
@@ -165,9 +193,21 @@ export function useLobby() {
       }
     });
 
-    socket.on('connect_error', () => {
+    socket.on('connect_error', (failure) => {
+      invitation = '';
+      if (failure?.message === 'An approved invitation is required') {
+        session = null;
+        storeSession(null);
+        setPlayerId(null);
+        setPrivateGrant(undefined);
+        showRoom(null);
+        setInviteRequired(true);
+        goOffline(failure.message);
+        return;
+      }
       setConnection('offline');
-      setError('Could not connect to the Network Siege server.');
+      setError(failure?.message === 'Access denied for this origin' ? failure.message : 'Could not connect to the Network Siege server.');
+
     });
 
     socket.on('disconnect', () => {
@@ -201,6 +241,31 @@ export function useLobby() {
     socket.on('reconnect-success', (result) => {
       if (pending?.kind === 'restore' && result.playerId === session?.playerId &&
           result.roomId === activeRoom?.roomId) readyToUse();
+    });
+
+    socket.on('session-replaced', ({ roomId }) => {
+      if (activeRoom?.roomId !== roomId) return;
+      setSimulation(null);
+      setTerminalHistory({});
+      goOffline('This guest session connected elsewhere. Reconnect to regain access.');
+    });
+
+    socket.on('simulation-snapshot', (view) => {
+      if (view.roomId !== activeRoom?.roomId || view.phase !== activeRoom.phase) return;
+      if (activeRoom.players.find(({ id }) => id === session?.playerId)?.role !== view.role) return;
+      setSimulation(view);
+    });
+
+    socket.on('simulation-reply', ({ roomId, result }) => {
+      if (pending?.kind !== 'simulation' || pending.roomId !== roomId) return;
+      if (pending.action.kind === 'terminal' && result) {
+        const { deviceId, command } = pending.action;
+        setTerminalHistory((history) => ({
+          ...history,
+          [deviceId]: [...(history[deviceId] ?? []), { command, result }].slice(-100),
+        }));
+      }
+      finish();
     });
 
     socket.on('room-left', ({ roomId }) => {
@@ -255,7 +320,7 @@ export function useLobby() {
       startMatch() {
         const request = roomRequest();
         if (!request) return;
-        begin({ kind: 'update', matches: (room) => room.phase === 'preparation' });
+        begin({ kind: 'update', matches: (room) => room.phase !== 'lobby' });
         socket.emit('start-match', { roomId: request.roomId, credential: request.credential });
       },
       setRole(role) {
@@ -272,7 +337,19 @@ export function useLobby() {
           player.id === request.playerId && player.isReady === isReady) });
         socket.emit('set-ready', { ...request, isReady });
       },
+      simulate(action) {
+        const request = roomRequest();
+        if (!request) return;
+        const { roomId, credential } = request;
+        begin({ kind: 'simulation', roomId, action });
+        socket.emit('simulation-action', { roomId, credential, action });
+      },
       reconnect,
+      redeem(value) {
+        if (!/^[0-9a-f]{64}$/.test(value)) return;
+        invitation = value;
+        reconnect();
+      },
     };
 
     socket.connect();
@@ -285,13 +362,15 @@ export function useLobby() {
   }, []);
 
   return {
-    connection, playerId, snapshot, busy, error, notice,
+    connection, playerId, snapshot, simulation, terminalHistory, busy, error, notice, inviteRequired, privateGrant,
     createRoom: (...args: Parameters<LobbyActions['createRoom']>) => actions.current?.createRoom(...args),
     joinRoom: (...args: Parameters<LobbyActions['joinRoom']>) => actions.current?.joinRoom(...args),
     leaveRoom: () => actions.current?.leaveRoom(),
     startMatch: () => actions.current?.startMatch(),
     setRole: (role: Role) => actions.current?.setRole(role),
     setReady: (isReady: boolean) => actions.current?.setReady(isReady),
+    simulate: (action: SimulationAction) => actions.current?.simulate(action),
     reconnect: () => actions.current?.reconnect(),
+    redeem: (value: string) => actions.current?.redeem(value),
   };
 }

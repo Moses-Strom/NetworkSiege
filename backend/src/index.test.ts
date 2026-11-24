@@ -1,6 +1,7 @@
 import { spawn } from 'child_process';
 import { once } from 'events';
 import { Server } from 'http';
+import { existsSync } from 'fs';
 import path from 'path';
 import { createInterface } from 'readline';
 import { MatchManager } from './matchManager';
@@ -58,6 +59,16 @@ describe('Backend startup', () => {
         message: 'Network Siege Backend is running',
         status: 'healthy'
       });
+      expect(response.headers.get('vary')).toContain('Accept');
+      if (existsSync(path.join(__dirname, '../../frontend/build/index.html'))) {
+        const frontend = await fetch(`http://127.0.0.1:${port}/`, {
+          headers: { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' },
+          signal: AbortSignal.timeout(5000)
+        });
+        expect(frontend.status).toBe(200);
+        expect(frontend.headers.get('content-type')).toContain('text/html');
+        await expect(frontend.text()).resolves.toContain('<div id="root">');
+      }
     } finally {
       output.close();
       child.kill();

@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
 import type { MatchConfig, Role, RoomSnapshot } from '../../shared/src/types';
 import { useLobby } from './useLobby';
+import { GameWorkspace } from './components/GameWorkspace';
 import './App.css';
 
 const roles: Role[] = ['red', 'blue', 'spectator'];
@@ -23,6 +24,7 @@ function randomHex(bytes: number) {
 function RoomEntry({ lobby }: { lobby: ReturnType<typeof useLobby> }) {
   const [name, setName] = useState('');
   const [roomCode, setRoomCode] = useState('');
+  const codeToJoin = lobby.privateGrant?.roomId ?? roomCode;
   const disabled = lobby.connection !== 'online' || lobby.busy;
 
   function create(event: FormEvent<HTMLFormElement>) {
@@ -35,22 +37,26 @@ function RoomEntry({ lobby }: { lobby: ReturnType<typeof useLobby> }) {
       difficulty: fields.get('difficulty') === 'hard' ? 'hard' : 'normal',
       durationMinutes: Number(fields.get('duration')),
       seed: randomHex(16),
+      ruleset: 'operational',
+      ...(fields.get('preparation') && { preparationSeconds: Number(fields.get('preparation')) }),
     };
-    const code = randomHex(6);
+    const code = lobby.privateGrant?.roomId ?? randomHex(6);
     setRoomCode(code);
     lobby.createRoom(code, name.trim(), config);
   }
 
   function join(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (roomCode.trim()) lobby.joinRoom(roomCode.trim(), name.trim());
+    if (codeToJoin.trim()) lobby.joinRoom(codeToJoin.trim(), name.trim());
   }
 
   return (
     <>
       <div className="page-heading">
         <h1>Multiplayer lobby</h1>
-        <p>Create a room or join with a room code.</p>
+        <p>{lobby.privateGrant
+          ? lobby.privateGrant.host ? 'Create or join your assigned private room.' : 'Join your assigned private room.'
+          : 'Create a room or join with a room code.'}</p>
       </div>
       <div className="identity-field">
         <label htmlFor="display-name">Display name <span>(optional)</span></label>
@@ -58,7 +64,7 @@ function RoomEntry({ lobby }: { lobby: ReturnType<typeof useLobby> }) {
           onChange={(event) => setName(event.target.value)} />
       </div>
       <div className="entry-grid">
-        <section className="panel" aria-labelledby="create-heading">
+        {(!lobby.privateGrant || lobby.privateGrant.host) && <section className="panel" aria-labelledby="create-heading">
           <h2 id="create-heading">Create a room</h2>
           <form onSubmit={create}>
             <fieldset disabled={disabled}>
@@ -67,7 +73,8 @@ function RoomEntry({ lobby }: { lobby: ReturnType<typeof useLobby> }) {
                 <label>Red team seats<input name="red" type="number" min="1" required defaultValue={defaultSettings.maxRedPlayers} /></label>
                 <label>Blue team seats<input name="blue" type="number" min="1" required defaultValue={defaultSettings.maxBluePlayers} /></label>
                 <label>Spectator seats<input name="spectators" type="number" min="0" required defaultValue={defaultSettings.maxSpectators} /></label>
-                <label>Duration (minutes)<input name="duration" type="number" min="1" required defaultValue={defaultSettings.durationMinutes} /></label>
+                <label>Duration (minutes)<input name="duration" type="number" min="1" max="1440" required defaultValue={defaultSettings.durationMinutes} /></label>
+                <label>Preparation (seconds)<input name="preparation" type="number" min="5" max="3600" placeholder="Automatic" /></label>
                 <label>Difficulty
                   <select name="difficulty" defaultValue={defaultSettings.difficulty}>
                     <option value="normal">Normal</option>
@@ -78,16 +85,16 @@ function RoomEntry({ lobby }: { lobby: ReturnType<typeof useLobby> }) {
               <button className="primary" type="submit">Create room</button>
             </fieldset>
           </form>
-        </section>
+        </section>}
         <section className="panel" aria-labelledby="join-heading">
           <h2 id="join-heading">Join a room</h2>
           <form onSubmit={join}>
             <fieldset disabled={disabled}>
               <label>Room code
-                <input value={roomCode} onChange={(event) => setRoomCode(event.target.value)}
+                <input value={codeToJoin} readOnly={Boolean(lobby.privateGrant)} onChange={(event) => setRoomCode(event.target.value)}
                   autoComplete="off" spellCheck={false} required />
               </label>
-              <button className="primary" type="submit" disabled={!roomCode.trim()}>Join room</button>
+              <button className="primary" type="submit" disabled={!codeToJoin.trim()}>Join room</button>
             </fieldset>
           </form>
         </section>
@@ -103,6 +110,24 @@ function Room({ lobby, snapshot }: { lobby: ReturnType<typeof useLobby>; snapsho
   const isOwner = self?.id === ownerPlayerId;
   const inLobby = phase === 'lobby';
   const available = lobby.connection === 'online' && !lobby.busy && self?.connected;
+  if (!inLobby && lobby.simulation?.roomId === roomId) {
+    return <GameWorkspace key={roomId} view={lobby.simulation} lobby={lobby}
+      connected={Boolean(self?.connected && lobby.simulation.phase === phase)} />;
+  }
+  if (!inLobby) {
+    return (
+      <section className="panel" aria-label="Match workspace">
+        <div className="room-heading">
+          <div className="page-heading">
+            <h1>Match room</h1>
+            <p>{phaseLabels[phase]}</p>
+          </div>
+          <button className="secondary" disabled={!available} onClick={lobby.leaveRoom}>Leave room</button>
+        </div>
+        <p role="status">{lobby.connection === 'offline' ? 'Reconnect to load the simulation.' : 'Loading simulation…'}</p>
+      </section>
+    );
+  }
   const canPick = inLobby && available;
   const limits = { red: settings.maxRedPlayers, blue: settings.maxBluePlayers, spectator: settings.maxSpectators };
   const counts = { red: 0, blue: 0, spectator: 0 };
@@ -131,6 +156,7 @@ function Room({ lobby, snapshot }: { lobby: ReturnType<typeof useLobby>; snapsho
         <div><dt>Owner</dt><dd>{owner?.name ?? 'Guest ' + ownerPlayerId.slice(0, 8)}</dd></div>
         <div><dt>Difficulty</dt><dd>{settings.difficulty === 'hard' ? 'Hard' : 'Normal'}</dd></div>
         <div><dt>Duration</dt><dd>{settings.durationMinutes} min</dd></div>
+        {settings.preparationSeconds !== undefined && <div><dt>Preparation</dt><dd>{settings.preparationSeconds} s</dd></div>}
       </dl>
       <div className="room-grid">
         <section className="panel roster" aria-labelledby="roster-heading">
@@ -196,6 +222,24 @@ const connectionLabels = {
   offline: 'Disconnected',
 };
 
+function Invitation({ redeem, connecting }: { redeem: (value: string) => void; connecting: boolean }) {
+  return <section className="panel invitation">
+    <h1>Private test lobby</h1>
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      redeem(String(new FormData(form).get('invitation')).trim());
+      form.reset();
+    }}>
+      <fieldset disabled={connecting}>
+        <label>Invitation<input name="invitation" type="password" autoComplete="off"
+          spellCheck={false} required minLength={64} maxLength={64} pattern="[0-9a-f]{64}" /></label>
+        <button className="primary" type="submit">Redeem invitation</button>
+      </fieldset>
+    </form>
+  </section>;
+}
+
 export default function App() {
   const lobby = useLobby();
   return (
@@ -205,14 +249,15 @@ export default function App() {
           <span className="brand">Network Siege</span>
           <div className="connection">
             <span className="status" role="status" data-online={lobby.connection === 'online'}>{connectionLabels[lobby.connection]}</span>
-            {lobby.connection === 'offline' && <button className="secondary" onClick={lobby.reconnect}>Reconnect</button>}
+            {lobby.connection === 'offline' && !lobby.inviteRequired && <button className="secondary" onClick={lobby.reconnect}>Reconnect</button>}
           </div>
         </div>
       </header>
       <main>
         {lobby.error && <p className="message error" role="alert">{lobby.error}</p>}
         {lobby.notice && <p className="message" role="status">{lobby.notice}</p>}
-        {lobby.snapshot ? <Room lobby={lobby} snapshot={lobby.snapshot} /> : <RoomEntry lobby={lobby} />}
+        {lobby.inviteRequired ? <Invitation redeem={lobby.redeem} connecting={lobby.connection === 'connecting'} /> :
+          lobby.snapshot ? <Room lobby={lobby} snapshot={lobby.snapshot} /> : <RoomEntry lobby={lobby} />}
       </main>
     </>
   );

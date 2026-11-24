@@ -2,6 +2,8 @@
 
 The multiplayer lobby backend was verified on 22 November 2026 and the React lobby on 23 November 2026. See [development direction](docs/DEVELOPMENT_DIRECTION.md) for ordering and [GAME_DESIGN.md](docs/GAME_DESIGN.md) for detailed gameplay requirements.
 
+Alpha 0.2 extends the Small Business Portal exercise. The [README](README.md#alpha-02--small-business-portal) documents its terminal, phase timing, and scoring.
+
 ## Verified existing pieces
 
 - [x] Express/Socket.IO server construction, a basic HTTP route, and explicit loopback startup exist (backend/src/index.ts).
@@ -27,7 +29,7 @@ The multiplayer lobby backend was verified on 22 November 2026 and the React lob
 - [x] Allow players to choose red, blue, or spectator in the lobby and enforce the room's configured limits. The roster is bounded by total seats, with a seat reserved for the creator until they join.
 - [x] Allow assigned team members to ready and unready. Changing roles clears readiness. Only the owner can start, and start requires at least one player on each team plus a connected and ready roster of team players. Unassigned players must choose a role and spectators are exempt from readiness.
 - [x] Share the canonical Lobby → Preparation → Attack → Ended phase names and enter Preparation on a successful start.
-- [ ] Drive Preparation → Attack → Ended with authoritative timing and gameplay outcomes.
+- [x] Drive Preparation → Attack → Ended with server-owned deadlines and freeze gameplay at the result. Controlled-clock tests cover boundary ordering and actions at the deadline.
 - [x] Publish the shared `room-snapshot` to authorized members after join, reconnect, assignment, readiness, start, leave, and disconnect. The snapshot includes the roster, owner, phase, and public settings. The existing `get-room-info` and `reconnectPlayer` replies retain their shapes and also deliver a snapshot. `room-left` acknowledges an explicit leave.
 - [x] Add browser guest sessions and a lobby for creating, joining, team selection, readying, starting, and leaving. The UI consumes `room-snapshot` as the source of roster, settings, and phase. Automated headless Chrome checks against the production build and real backend verified distinct guests, role capacities, synchronized readiness, owner start, concurrent room isolation, refresh and reconnect, stale socket replacement, invalid credential recovery, and a narrow viewport.
 - [x] Verify synchronized snapshots and isolation with real clients in two concurrent rooms, including different team limits and exclusion of unauthorized sockets from broadcasts (`backend/src/lobby.test.ts`).
@@ -39,13 +41,29 @@ The multiplayer lobby backend was verified on 22 November 2026 and the React lob
 - [x] Track disconnects and let an authenticated reconnect replace the socket while preserving role and readiness.
 - [x] Exercise actual disconnect/reconnect, stale-room avoidance after leaving, duplicate sockets, revoked/expired credentials, and restored role/readiness with real Socket.IO clients.
 - [ ] Repair credential rotation while preserving identity; current method revokes the old token then creates a different player and throws.
-- [ ] Implement role-filtered gameplay views and spectator permissions before publishing private simulation state. The lobby shares only public roster and settings data with authorized room members.
-- [ ] Add private-room invite enforcement before exposing the lobby beyond local development.
+- [x] Publish role-filtered gameplay views through authenticated room sockets. Real client tests cover isolated concurrent rooms, spectator read-only access, payload verification, replacement sockets, and reconnection with the current gameplay state.
+- [x] Require expiring, single-use invitations in private HTTPS mode. Real Socket.IO and browser checks cover room scope, host-only creation, reconnect, invitation reuse, socket replacement, and revoked access.
 - [ ] Add session/room cleanup and SQLite persistence/restart recovery after the live multiplayer flow works.
 
-## Simulation and gameplay — not implemented
+## Alpha 0.1 baseline
 
-- [ ] Build the bounded virtual network/OS MVP described in GAME_DESIGN.md.
-- [ ] Add stateful objectives, verified path exhaustion/reassignment, and server-owned timing.
-- [ ] Add detection, incident response, required-service availability, and scoring.
-- [ ] Add replay/debrief, seeded scenarios, and difficulty behavior.
+- [x] Implement the bounded virtual Linux and network alpha with three hosts, accounts, file permissions, a stateful CLI, local and central journals, service dependencies, and virtual reachability policy. Domain tests cover the filesystem, supported commands, and virtual DNS and HTTP failure behavior.
+- [x] Implement three deterministic exercise incidents with server-checked prerequisites, response windows, telemetry, and Blue recovery through the virtual terminal.
+- [x] Score attack-phase uptime, recovered incidents, and completed objectives. Show the final scores, service availability, objective outcomes, and retained timeline in the debrief.
+- [x] Provide an interactive React workspace with device selection, terminal history, service status, monitoring, reconnect, and debrief. Normal-mode Blue receives operational guidance and a generic incident alert. Hard-mode Blue receives ordinary telemetry.
+- [x] Verify the production alpha in four separate headless Chrome browser contexts across two simultaneous rooms. The run covered timed phases, terminal DNS and journal queries, a portal interruption and recovery, gameplay reload, stale-session replacement, denied wrong-role and cross-room actions, the final debrief, and a 390-pixel viewport.
+- [x] Pass all 216 backend tests and five React tests. Build and type-check shared, backend, and frontend. The backend startup test confirms that a browser navigation loads the built frontend while the default health request still returns JSON.
+
+## Alpha 0.2 operational exercise
+
+- [x] Provide a dark, responsive workspace with separate navigation, per-console keyboard history and completion, local clear and cancel-draft controls, and restored server-owned remote context.
+- [x] Match discovery to role, player knowledge, virtual segment policy, UFW rule order, process state, and service dependencies. Allow authorized virtual SSH and Linux audits with staged config validation, account locks, permissions, and Blue console recovery.
+- [x] Verify multiple paths to the portal objectives, limited seeded address and cron variation, and access-objective reassignment after both attempted routes remain blocked through the review interval. Keep the original match deadline and defensive changes.
+- [x] Distinguish local journals, forwarded events, sensor alerts, and service health. Verify that blocked or disabled collection leaves local evidence and skips missed entries.
+- [x] Measure required service availability during Attack, score sustained Red objectives and verified route exhaustion, and show outcomes in the final debrief.
+- [x] Keep loopback as the default, support explicit host and port configuration, and serve the frontend and Socket.IO from the same origin. Document [Windows LAN setup](README.md#windows-trusted-lan-testing) and [Tailscale Serve deployment](README.md#invite-only-private-testing-over-tailscale-serve).
+- [x] Pass 228 backend tests and six frontend tests. Build and type-check shared, backend, and frontend. The backend suite includes real Socket.IO tests for private access, stale replacement sockets, remote-context reconnection, and room isolation.
+- [x] Verify the production build with Red and Blue Chrome sessions at 1280 and 390 pixels plus a separate lobby. The test covered hidden topology, discovery, virtual SSH, a dependency outage, investigation, recovery, firewall denial, and the debrief. A separate browser run verified invite-only access and WebSocket upgrades over local HTTPS.
+- [ ] Verify deployment from a second LAN device and through Tailscale Serve on a configured private tailnet.
+- [ ] Add wider scenario variation and extend verified exhaustion beyond the remote-access objective.
+- [ ] Add durable event storage, full replay, and restart recovery. The current debrief uses the retained in-memory event timeline.

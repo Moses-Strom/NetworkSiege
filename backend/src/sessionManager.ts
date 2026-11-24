@@ -30,7 +30,7 @@ export interface Session {
 export class SessionManager {
   private sessions: Map<string, Session> = new Map();
   
-  constructor() {
+  constructor(private readonly approved = (_playerId: string) => true) {
     // Initialize with a clean state 
     this.sessions = new Map();
   }
@@ -51,8 +51,7 @@ export class SessionManager {
     const credentialHash = createHash('sha256').update(credential).digest('hex');
     
     // Set session expiration to 24 hours from creation
-    const expiresAt = new Date();
-    expiresAt.setHours(expiresAt.getHours() + 24);
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
     
     // Create and store the session 
     const session: Session = {
@@ -83,7 +82,7 @@ export class SessionManager {
     const session = this.sessions.get(credentialHash);
     
     // If no session found or it's already revoked, reject 
-    if (!session || session.isRevoked) {
+    if (!session || session.isRevoked || !this.approved(session.playerId)) {
       return null;
     }
     
