@@ -43,6 +43,20 @@ Open the [local lobby](http://127.0.0.1:3001) in two separate browser profiles. 
 
 For local development, run `npm --prefix backend run dev` and `npm --prefix frontend start` in separate terminals. The React development server connects to `http://127.0.0.1:3001` by default. Leave `REACT_APP_BACKEND_URL` unset for the production build so the browser uses the origin that served the frontend.
 
+## Alpha 0.4B · Competition scoring and team notes
+
+New operational matches have a **Scoring** tab. Blue's live total includes reachability points and any penalty for Blue-caused outages. Red sees its own completed objective awards. At the deadline the debrief adds both teams' awards, score progression, and a chart of cumulative reachable uptime for each required service.
+
+- Reachability is measured throughout Attack and scored at 60 evenly spaced checkpoints. Blue earns up to 60 points from the share of required service-time reachable. A running process can still be unreachable.
+- A Blue action that takes a required check offline starts a Blue-attributed outage for that check. The outage ends once the check passes again. Only Attack time counts, including an outage carried over from Preparation. The total penalty is up to 15 points, proportional to the share of scheduled required service-time affected.
+- A completed objective awards Red 30 points. Verified access-route prevention and verified Blue remediation each award 10 points. The server records each award at most once per objective and category. Blue's prevention and remediation awards appear at match end.
+
+Use **Team notes** during Preparation or Attack to share a timestamped observation with teammates. A note can reference a device known to its author. Each team has 48 notes per match, with up to 400 characters per note. Notes survive restarts and remain visible to their own team in the read-only debrief.
+
+The debrief filters the retained timeline by match period, device, acting team, activity type, and links to objective awards. Events identify whether they were match announcements, reached central monitoring, stayed in a local journal, or were revealed in the debrief. Score history and charts survive a backend restart while the room exists. The timeline retains the most recent 200 events. Full replay, browsing past matches after room closure, and starting another match in an occupied room are future work.
+
+Classic exercises and previously saved Alpha 0.4A matches retain their original scoring rules. Score history begins with new operational matches.
+
 ## Alpha 0.4A · Durable match recovery
 
 The backend stores sessions, room grants, lobbies, and match state in SQLite. Open browser tabs automatically reconnect with the same valid credentials when the server returns. Players regain their assigned roles and virtual terminal context. The original clock keeps running during downtime, so a match may advance or finish before the players reconnect.

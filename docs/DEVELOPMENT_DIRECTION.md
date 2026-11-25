@@ -43,6 +43,12 @@ Use the operational network's reachability decisions for virtual commands, requi
 
 Maintain one authoritative writer and one durable snapshot per room. Commit gameplay changes before publishing replies and restore the absolute deadlines before listening. Preserve the existing role projections and invitation marker checks. Add migration and process-restart coverage when changing durable schemas or simulation semantics. Use [persistence operations and recovery](PERSISTENCE.md) for deployment and recovery procedures. Competition history, full replay, and team coordination remain separate work.
 
+## Alpha 0.4B implementation direction
+
+New operational matches record a bounded score history inside the room snapshot. Integrate reachability counters over simulated Attack time and calculate sample timestamps from the original deadlines. Use the state of the network immediately before a command for elapsed time up to that command. Award objective points only from verified server transitions and keep Blue defense awards out of live projections. Publish notes only to their author's team after persistence.
+
+Use the end-of-match view to inspect the retained journal and score samples. Journal forwarding at event time describes collection, while the debrief can show retained local or private events. Match history across rounds needs an immutable archive and a participant authorization model that does not depend on a reusable room code. Wider objective progression, profile-specific balance tuning, and discovery-based inventory enhancements remain separate from the score policy.
+
 ## Development workflow
 
 Follow [AGENTS.md](../AGENTS.md). Give each task bounded target files, expected behavior, negative cases, and acceptance tests. Keep architecture/security/integration decisions with Codex; use the local model for narrow implementations. Verify source, tests, and builds before marking work complete, and exercise real-client flows at milestones. Defer gameplay expansion until the multiplayer foundation works.

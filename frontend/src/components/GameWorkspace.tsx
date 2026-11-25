@@ -1,5 +1,5 @@
 import { KeyboardEvent, useEffect, useRef, useState } from 'react';
-import type { SimulationSnapshot } from '../../../shared/src/types';
+import type { SimulationAction, SimulationSnapshot } from '../../../shared/src/types';
 import type { TerminalEntry, useLobby } from '../useLobby';
 import './GameWorkspace.css';
 
@@ -211,9 +211,22 @@ function Availability({ view }: { view: SimulationSnapshot }) {
 function Timeline({ view }: { view: SimulationSnapshot }) {
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
+  const [scoringOnly, setScoringOnly] = useState(false);
+  const [team, setTeam] = useState('all');
+  const [device, setDevice] = useState('all');
+  const [period, setPeriod] = useState('all');
+  const scoreByEvent = new Map<number, NonNullable<SimulationSnapshot['scoreHistory']>[number]>();
+  for (const entry of view.scoreHistory ?? []) {
+    if (entry.eventId !== undefined) scoreByEvent.set(entry.eventId, entry);
+  }
   const title = view.phase === 'ended' ? 'Event timeline' : view.role === 'blue' ? 'Monitoring' : 'Match activity';
-  const events = view.events.filter(({ kind, deviceId, unit, message, severity }) =>
-    (filter === 'all' || filter === kind) && [deviceId, unit, message, severity].join(' ').toLowerCase().includes(query.toLowerCase()));
+  const attackStartedAt = view.matchEndsAt - (view.requiredServices[0]?.observedMs ?? 0);
+  const eventDevices = Array.from(new Set(view.events.map(({ deviceId }) => deviceId ?? 'match'))).sort();
+  const events = view.events.filter(({ id, at, kind, deviceId, unit, message, severity, team: actor }) =>
+    (filter === 'all' || filter === kind) && (!scoringOnly || scoreByEvent.has(id)) &&
+    (team === 'all' || team === (actor ?? 'system')) && (device === 'all' || device === (deviceId ?? 'match')) &&
+    (period === 'all' || (period === 'preparation' ? at < attackStartedAt : at >= attackStartedAt)) &&
+    [deviceId, unit, message, severity].join(' ').toLowerCase().includes(query.toLowerCase()));
   const feeds = view.devices.filter(({ forwarding }) => forwarding !== undefined);
   return (
     <section className="panel monitoring" aria-labelledby="monitoring-heading">
@@ -222,12 +235,30 @@ function Timeline({ view }: { view: SimulationSnapshot }) {
           <label className="event-filter">Activity type<select value={filter} onChange={(event) => setFilter(event.target.value)}>
             <option value="all">All activity</option><option value="incident">{view.operational ? 'Security alerts' : 'Incidents'}</option>
             <option value="defense">Defensive responses</option><option value="service">Services</option>
+            <option value="phase">Match phases</option>
             {view.phase === 'ended' && <option value="objective">Objectives</option>}
           </select></label>}
       </div>
       <label className="monitoring-search">Search events
         <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>
+      {view.debrief && <div className="score-filters">
+        <label>Period<select value={period} onChange={(event) => setPeriod(event.target.value)}>
+          <option value="all">Entire match</option><option value="preparation">Preparation</option><option value="attack">Attack and finish</option>
+        </select></label>
+        <label>Device<select value={device} onChange={(event) => setDevice(event.target.value)}>
+          <option value="all">All devices</option>
+          {eventDevices.map((id) => <option key={id} value={id}>{id === 'match' ? 'Match' : id}</option>)}
+        </select></label>
+        {view.events.some((event) => event.team) && <label>Acting team<select value={team} onChange={(event) => setTeam(event.target.value)}>
+          <option value="all">Any actor</option><option value="blue">Blue</option><option value="red">Red</option>
+          <option value="system">System or unknown</option>
+        </select></label>}
+      </div>}
+      {view.debrief && view.scoreHistory && <label className="score-toggle">
+        <input type="checkbox" checked={scoringOnly} onChange={(event) => setScoringOnly(event.target.checked)} />
+        Show only events linked to points
+      </label>}
       {view.monitoringOnline === false && <p className="hint">Central collection is offline. Previously collected events are shown.</p>}
       {feeds.length > 0 && <ul className="forwarding-status" aria-label="Journal forwarders">
         {feeds.map(({ id, name, forwarding }) => <li key={id}>{name} · {forwarding}</li>)}
@@ -235,18 +266,173 @@ function Timeline({ view }: { view: SimulationSnapshot }) {
       {view.debrief?.timelineTruncated && <p className="hint">Showing the most recent retained events.</p>}
       {!events.length && <p className="hint">No events match this view.</p>}
       <ol className="timeline" aria-label={title}>
-        {[...events].reverse().map(({ id, at, severity, deviceId, unit, message }) => {
+        {[...events].reverse().map(({ id, at, severity, deviceId, unit, message, observation, team: actor }) => {
           const date = new Date(at).toISOString();
+          const scoring = scoreByEvent.get(id);
           return (
             <li key={id} data-severity={severity}>
               <div><time dateTime={date}>{date.slice(11, 19)} UTC</time><span>{deviceId ?? 'Match'} / {unit}</span></div>
               <p>{message}</p>
+              {observation && <div className="event-observation">
+                <span>{{ match: 'Match announcement', central: 'Reached central monitoring',
+                  local: 'Local journal only', debrief: 'Revealed in debrief' }[observation]}</span>
+                {actor && <span>{roleNames[actor]}</span>}
+                {scoring && <span>{roleNames[scoring.team]} +{scoring.points} pts</span>}
+              </div>}
             </li>
           );
         })}
       </ol>
     </section>
   );
+}
+
+const scoreCategories = {
+  availability: 'Availability', disruption: 'Disruption penalty', objective: 'Objective',
+  prevention: 'Prevention', remediation: 'Remediation',
+};
+
+function Scoring({ view }: { view: SimulationSnapshot }) {
+  const [category, setCategory] = useState('all');
+  const [team, setTeam] = useState('all');
+  const entries = view.scoreHistory ?? [];
+  const categories = Object.entries(scoreCategories).filter(([value]) => entries.some((entry) => entry.category === value));
+  const filtered = entries.filter((entry) => (category === 'all' || category === entry.category) &&
+    (team === 'all' || team === entry.team));
+  return <section className="panel" aria-labelledby="scoring-heading">
+    <h2 id="scoring-heading">Score history</h2>
+    {(view.role === 'blue' || view.debrief) && <p className="hint">
+      Availability is worth up to 60 points based on cumulative reachability during Attack. Blue-caused downtime can subtract up to 15 points.
+      Verified prevention and recovery awards are disclosed at match end.
+    </p>}
+    {(view.role === 'red' || view.debrief) && <p className="hint">Each completed objective earns 30 points once.</p>}
+    <div className="score-filters">
+      <label>Category<select value={category} onChange={(event) => setCategory(event.target.value)}>
+        <option value="all">All categories</option>
+        {categories.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      </select></label>
+      {view.debrief && <label>Team<select value={team} onChange={(event) => setTeam(event.target.value)}>
+        <option value="all">Both teams</option><option value="blue">Blue</option><option value="red">Red</option>
+      </select></label>}
+    </div>
+    {!filtered.length && <p className="hint">No score changes match this view.</p>}
+    <ol className="timeline" aria-label="Score changes">
+      {[...filtered].reverse().map(({ at, team: side, category: kind, points, description, eventId }, index) => {
+        const date = new Date(at).toISOString();
+        return <li key={eventId ?? `${at}-${kind}-${index}`}>
+          <div><time dateTime={date}>{date.slice(11, 19)} UTC</time><span>{roleNames[side]} · {scoreCategories[kind]}</span></div>
+          <p><strong>{points > 0 ? '+' : ''}{points} pts</strong> · {description}</p>
+        </li>;
+      })}
+    </ol>
+  </section>;
+}
+
+function HistoryChart({ title, unit, data, minimum, maximum, startAt, endAt }: {
+  title: string; unit: string; data: { at: number; value: number }[];
+  minimum: number; maximum: number; startAt: number; endAt: number;
+}) {
+  const range = maximum - minimum;
+  const duration = Math.max(1, endAt - startAt);
+  return <figure className="history-chart">
+    <figcaption>{title} · {data[data.length - 1]?.value ?? 0}{unit} at finish</figcaption>
+    <div className="history-plot" aria-hidden="true">
+      {data.map(({ at, value }) => <span key={at} style={{
+        left: `${100 * (at - startAt) / duration}%`, bottom: `${100 * (value - minimum) / range}%`,
+      }} />)}
+    </div>
+    <div className="history-axis" aria-hidden="true"><span>Attack start</span><span>Match end</span></div>
+    <details>
+      <summary>View data</summary>
+      <div className="history-data">
+        <table aria-label={title}><thead><tr><th scope="col">Time in Attack</th><th scope="col">Value</th></tr></thead>
+          <tbody>{data.map(({ at, value }) => <tr key={at}>
+            <td>{formatCountdown(at - startAt)}</td><td>{value}{unit}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </details>
+  </figure>;
+}
+
+function DebriefCharts({ view }: { view: SimulationSnapshot }) {
+  const [service, setService] = useState(0);
+  const samples = view.availabilityHistory ?? [];
+  const first = samples[0];
+  if (!first) return null;
+  const endsAt = view.matchEndsAt;
+  const startAt = endsAt - (view.requiredServices[0]?.observedMs ?? 0);
+  const scoreAt = new Map<number, { blue: number; red: number }>();
+  let score = { blue: 0, red: 0 };
+  scoreAt.set(startAt, score);
+  for (const { at, team, points } of view.scoreHistory ?? []) {
+    score = { ...score, [team]: score[team] + points };
+    scoreAt.set(at, score);
+  }
+  scoreAt.set(endsAt, score);
+  const progression = Array.from(scoreAt.entries());
+  const minimum = Math.min(0, ...progression.map(([, point]) => point.blue));
+  const maximum = Math.max(60, ...progression.map(([, point]) => Math.max(point.blue, point.red)));
+  return <section className="panel" aria-labelledby="match-charts-heading">
+    <h2 id="match-charts-heading">Match progression</h2>
+    <label className="chart-service">Required service<select value={service} onChange={(event) => setService(Number(event.target.value))}>
+      {view.requiredServices.map(({ id, name }, index) => <option key={id} value={index}>{name}</option>)}
+    </select></label>
+    <HistoryChart title="Cumulative reachable uptime" unit="%" minimum={0} maximum={100} startAt={startAt} endAt={endsAt}
+      data={samples.map(({ at, uptime }) => ({ at, value: uptime[service] }))} />
+    <div className="score-charts">
+      {(['blue', 'red'] as const).map((team) => <HistoryChart key={team}
+        title={`${roleNames[team]} score progression`} unit=" pts" minimum={minimum} maximum={maximum} startAt={startAt} endAt={endsAt}
+        data={progression.map(([at, point]) => ({ at, value: point[team] }))} />)}
+    </div>
+  </section>;
+}
+
+function TeamNotes({ view, lobby, available }: {
+  view: SimulationSnapshot; lobby: ReturnType<typeof useLobby>; available: boolean;
+}) {
+  const [text, setText] = useState('');
+  const [deviceId, setDeviceId] = useState('');
+  const [submitted, setSubmitted] = useState<Extract<SimulationAction, { kind: 'note' }>>();
+  const notes = view.teamNotes;
+  useEffect(() => {
+    if (submitted && notes?.some((note) => note.requestId === submitted.requestId && note.authorId === lobby.playerId)) {
+      setText('');
+      setSubmitted(undefined);
+    }
+  }, [submitted, notes, lobby.playerId]);
+  return <section className="panel" aria-labelledby="team-notes-heading">
+    <h2 id="team-notes-heading">Team notes</h2>
+    <p className="hint">Shared with {roleNames[view.role]} in this match.</p>
+    {view.phase !== 'ended' && <form className="team-note-form" onSubmit={(event) => {
+      event.preventDefault();
+      if (lobby.busy || !available || !text.trim()) return;
+      const requestId = submitted?.requestId ??
+        Array.from(window.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const request = { kind: 'note', requestId, text: text.trim(), ...(deviceId && { deviceId }) } as const;
+      setSubmitted(request);
+      lobby.simulate(request);
+    }}>
+      <label>Observation<textarea required rows={3} maxLength={400} value={text} disabled={!available || lobby.busy}
+        onChange={(event) => { setText(event.target.value); setSubmitted(undefined); }} /></label>
+      <label>Virtual device<select value={deviceId} disabled={!available || lobby.busy}
+        onChange={(event) => { setDeviceId(event.target.value); setSubmitted(undefined); }}>
+        <option value="">No device</option>
+        {view.devices.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select></label>
+      <button type="submit" className="secondary" disabled={!available || lobby.busy || !text.trim()}>Post note</button>
+    </form>}
+    {!notes?.length && <p className="hint">No team notes yet.</p>}
+    <ol className="timeline" aria-label="Team observations">
+      {notes?.slice().reverse().map(({ authorId, authorName, requestId, deviceId: device, at, text: observation }) => {
+        const date = new Date(at).toISOString();
+        return <li key={authorId + '/' + requestId}>
+          <div><time dateTime={date}>{date.slice(11, 19)} UTC</time><strong>{authorName}</strong>{device && <span>{device}</span>}</div>
+          <p className="note-text">{observation}</p>
+        </li>;
+      })}
+    </ol>
+  </section>;
 }
 
 function Objectives({ view, elapsed, busy, available, act }: {
@@ -291,6 +477,7 @@ export function GameWorkspace({ view, lobby, connected }: {
   const elapsed = useElapsed(view.serverNow, available && view.phase !== 'ended');
   const remaining = formatCountdown(view.phaseEndsAt - view.serverNow - elapsed);
   const debrief = view.debrief;
+  const debriefSections = ['Network', 'Services / Administration', 'Scoring', 'Team notes'];
   return (
     <div className="workspace">
       <div className="room-heading workspace-heading">
@@ -309,20 +496,23 @@ export function GameWorkspace({ view, lobby, connected }: {
       </div>
       {view.alert && <p className="message" role="status">{view.alert}</p>}
       {debrief && <p className="score-detail">
-        Blue earned {debrief.availabilityPoints} availability points and {view.operational
-          ? debrief.preventionPoints + ' objective prevention points' : debrief.recoveryPoints + ' recovery points'}.
+        Blue earned {debrief.availabilityPoints} availability points and {debrief.recoveryPoints} recovery points.
+        {view.operational && ` Blue earned ${debrief.preventionPoints} prevention points.`}
+        {!!debrief.disruptionPoints && ` Blue lost ${debrief.disruptionPoints} points to self-inflicted downtime.`}
         {' '}Red earned {debrief.objectivePoints} objective points.
       </p>}
       <nav className="workspace-nav" aria-label="Match workspace">
-        {(debrief ? ['Match Results', 'Network', 'Services / Administration'] : [
+        {[...(debrief ? ['Match Results', 'Network', 'Services / Administration'] : [
           'Overview', ...(device ? ['Network'] : []), ...(activeConsole ? ['Terminal'] : []),
           ...(view.role === 'blue' ? ['Services / Administration', 'Monitoring', ...(view.operational ? ['Firewall'] : [])] : []),
-        ]).map((label) => (
+        ]), ...(view.scoreHistory ? ['Scoring'] : []), ...(view.teamNotes ? ['Team notes'] : [])].map((label) => (
           <button type="button" className="secondary" key={label}
-            aria-current={(debrief && !['Network', 'Services / Administration'].includes(section) ? 'Match Results' : section) === label ? 'page' : undefined}
+            aria-current={(debrief && !debriefSections.includes(section) ? 'Match Results' : section) === label ? 'page' : undefined}
             onClick={() => setSection(label)}>{label}</button>
         ))}
       </nav>
+      {section === 'Scoring' && view.scoreHistory && <Scoring view={view} />}
+      {view.teamNotes && <div hidden={section !== 'Team notes'}><TeamNotes view={view} lobby={lobby} available={available} /></div>}
       {(!debrief && section === 'Overview') && (
         <div className="workspace-stack">
           <Availability view={view} />
@@ -365,8 +555,9 @@ export function GameWorkspace({ view, lobby, connected }: {
           <pre className="firewall-state">{device.firewall}</pre>
         </section>
       </div>}
-      {debrief && !['Network', 'Services / Administration'].includes(section) && <div className="workspace-stack">
+      {debrief && !debriefSections.includes(section) && <div className="workspace-stack">
         <Availability view={view} />
+        {view.availabilityHistory && <DebriefCharts view={view} />}
         {view.objectives && <Objectives view={view} elapsed={elapsed} busy={lobby.busy} available={available} act={lobby.simulate} />}
         <Timeline view={view} />
       </div>}

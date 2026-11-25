@@ -1,17 +1,18 @@
-import type { GameplayPhase, IncidentId, MatchConfig, Role, SimulationAction, SimulationEvent, TerminalResult } from '../../../shared';
-import { EventSeveritySchema } from '../../../shared';
+import type { GameplayPhase, IncidentId, MatchConfig, Role, SimulationAction, SimulationEvent, TeamNote, TerminalResult } from '../../../shared';
+import { EventSeveritySchema, teamNoteActionSchema, teamNoteLimit } from '../../../shared';
 import { z } from 'zod';
 import { Account, CommandError, operator } from './filesystem';
 import { Transport } from './firewall';
 import { incidentCatalog, IncidentState } from './incidents';
 import { collector, forwardingConfig, Host, portal, ProbeProtocol, VirtualNetwork, workstation } from './network';
-import { Availability } from './scoring';
+import { Availability, CompetitionScoring } from './scoring';
 import { checkedMap, checkKeys, playerId, portNumber, timestamp, virtualPath } from './snapshotValidation';
 import { interpret, TerminalContext } from './terminal';
 
 export const responseWindowMs = 20_000;
 const logLimit = 200;
 type JournalEntry = SimulationEvent & { collected: boolean; private?: true };
+type GameplayAction = Exclude<SimulationAction, { kind: 'note' }>;
 type RemoteShell = { base: Host; host: Host; user: Account; cwd: string; role: Role; port: number };
 const cronIntervalMs = 5 * 60_000;
 const defenseStabilizationMs = 3_000;
@@ -23,17 +24,24 @@ const incidentId = z.enum(['web-disruption', 'account-activity', 'config-drift']
 const outcome = z.enum(['available', 'pending', 'completed', 'contained', 'expired', 'exhausted']);
 const keyed = <T extends z.ZodTypeAny>(key: z.ZodType<string>, value: T) => z.array(z.tuple([key, value]));
 const deviceId = z.string().min(1).max(32);
+const storedNote = teamNoteActionSchema.omit({ kind: true }).extend({
+  authorId: playerId, authorName: z.string().trim().min(1).max(64), at: timestamp,
+});
+const noteList = z.array(storedNote).max(teamNoteLimit);
 const snapshotSchema = z.object({
-  version: z.literal(1),
+  version: z.union([z.literal(1), z.literal(2)]),
   startedAt: timestamp, preparationEndsAt: timestamp, endsAt: timestamp, now: timestamp,
   phase: z.enum(['preparation', 'attack', 'ended']),
   nextEventId: z.number().int().positive().safe(), nextCronAt: timestamp,
   network: z.unknown(), availability: z.unknown(),
+  competition: z.unknown().optional(),
+  teamNotes: z.object({ blue: noteList, red: noteList }).strict().optional(),
   incidents: keyed(incidentId, z.object({ outcome, recovered: z.boolean(), resolvesAt: timestamp.optional() }).strict()),
   events: z.array(z.object({
     id: z.number().int().positive().safe(), at: timestamp, deviceId: deviceId.nullable(),
     unit: z.string(), kind: z.enum(['phase', 'service', 'incident', 'defense', 'objective']),
     severity: EventSeveritySchema, message: z.string(), collected: z.boolean(), private: z.literal(true).optional(),
+    team: z.enum(['red', 'blue']).optional(),
   }).strict()).min(1).max(logLimit),
   directories: keyed(playerId, keyed(deviceId, virtualPath)),
   discovered: keyed(playerId, z.array(deviceId)),
@@ -49,6 +57,7 @@ const snapshotSchema = z.object({
 export class SimulationMatch {
   readonly network: VirtualNetwork;
   readonly availability = new Availability();
+  readonly competition?: CompetitionScoring;
   readonly incidents: IncidentState[] = incidentCatalog.map((definition) => ({
     definition, outcome: 'available', recovered: false
   }));
@@ -63,18 +72,21 @@ export class SimulationMatch {
   private readonly discovered = new Map<string, Set<string>>();
   private readonly shells = new Map<string, Map<string, RemoteShell>>();
   private readonly attemptedAccessRoutes = new Set<string>();
+  private readonly notes: Record<'red' | 'blue', TeamNote[]> = { red: [], blue: [] };
+  private actingTeam?: 'blue' | 'red';
   private accessExhaustionAt?: number;
   assignedObjective?: IncidentId;
   objectiveNotice?: string;
 
   constructor(readonly startedAt: number, durationMinutes: number, readonly difficulty: MatchConfig['difficulty'],
-    readonly operational = false, seed = '', preparationSeconds?: number) {
+    readonly operational = false, seed = '', preparationSeconds?: number, competitive = false) {
     this.now = startedAt;
     this.nextCronAt = (Math.floor(startedAt / cronIntervalMs) + 1) * cronIntervalMs;
     // A quarter of the configured match, with a one-minute preparation cap.
     const duration = durationMinutes * 60_000;
     this.preparationEndsAt = startedAt + (preparationSeconds === undefined ? Math.min(60_000, duration / 4) : preparationSeconds * 1000);
     this.endsAt = startedAt + duration;
+    if (competitive && operational) this.competition = new CompetitionScoring(this.preparationEndsAt, this.endsAt);
     this.network = new VirtualNetwork(startedAt, operational, seed, difficulty);
     if (operational) this.assignedObjective = 'account-activity';
     this.record(null, 'match', 'phase', 'info', 'Preparation started');
@@ -85,10 +97,12 @@ export class SimulationMatch {
 
   snapshot(): unknown {
     return {
-      version: 1, startedAt: this.startedAt, preparationEndsAt: this.preparationEndsAt,
+      version: this.competition ? 2 : 1, startedAt: this.startedAt, preparationEndsAt: this.preparationEndsAt,
       endsAt: this.endsAt, now: this.now, phase: this.phase,
       nextEventId: this.nextEventId, nextCronAt: this.nextCronAt,
       network: this.network.snapshot(), availability: this.availability.snapshot(),
+      ...(this.competition && { competition: this.competition.snapshot() }),
+      ...((this.notes.blue.length || this.notes.red.length) > 0 && { teamNotes: this.notes }),
       incidents: this.incidents.map(({ definition, ...state }) => [definition.id, state]),
       events: this.events,
       directories: [...this.directories].map(([id, tabs]) => [id, [...tabs]]),
@@ -106,7 +120,11 @@ export class SimulationMatch {
   static restore(value: unknown, config: MatchConfig, players: ReadonlyMap<string, { role: Role | null }>) {
     const state = snapshotSchema.parse(value);
     const match = new SimulationMatch(state.startedAt, config.durationMinutes, config.difficulty,
-      config.ruleset !== 'classic', config.seed, config.preparationSeconds);
+      config.ruleset !== 'classic', config.seed, config.preparationSeconds, state.version === 2);
+    if ((state.competition !== undefined) !== !!match.competition ||
+        (state.version === 2 && !match.competition) || (state.teamNotes && !match.competition)) {
+      throw new Error('Invalid competition scoring version');
+    }
     const expectedPhase = state.now < match.preparationEndsAt ? 'preparation' :
       state.now < match.endsAt ? 'attack' : 'ended';
     if (state.now < state.startedAt || state.now > state.endsAt || state.phase !== expectedPhase ||
@@ -120,6 +138,19 @@ export class SimulationMatch {
     match.nextEventId = state.nextEventId;
     match.network.restore(state.network, state.now);
     match.availability.restore(state.availability, match.network, Math.max(0, state.now - match.preparationEndsAt));
+    match.competition?.restore(state.competition, match.availability.status(match.network), state.now, match.eventVersion);
+    if (state.teamNotes) {
+      for (const team of ['red', 'blue'] as const) {
+        const notes = state.teamNotes[team];
+        if (new Set(notes.map(({ authorId, requestId }) => authorId + '/' + requestId)).size !== notes.length ||
+            notes.some((note, index) => note.at < (notes[index - 1]?.at ?? state.startedAt) ||
+              note.at >= state.endsAt || note.at > state.now || (note.deviceId && !match.network.hosts.has(note.deviceId)) ||
+              (players.has(note.authorId) && players.get(note.authorId)?.role !== team))) {
+          throw new Error('Invalid team notes');
+        }
+        match.notes[team].push(...notes);
+      }
+    }
     const incidents = checkedMap(state.incidents);
     checkKeys(incidents, new Map(match.incidents.map(({ definition }) => [definition.id, definition])));
     for (const incident of match.incidents) Object.assign(incident, incidents.get(incident.definition.id));
@@ -207,7 +238,8 @@ export class SimulationMatch {
         for (const incident of this.incidents) {
           if (incident.outcome === 'pending' && incident.resolvesAt! <= deadline) {
             incident.outcome = 'completed';
-            this.recordObjective(incident, 'Objective completed after the response window');
+            const event = this.recordObjective(incident, 'Objective completed after the response window', 'red');
+            this.competition?.award(incident.definition.id, 'objective', event);
           }
         }
         if (deadline === this.endsAt) {
@@ -228,7 +260,10 @@ export class SimulationMatch {
   }
 
   private measure(time: number) {
-    if (this.phase === 'attack') this.availability.advance(this.network, time - this.now);
+    if (this.phase === 'attack') {
+      if (this.competition) this.competition.advance(this.network, this.availability, this.now, time);
+      else this.availability.advance(this.network, time - this.now);
+    }
     this.now = time;
   }
 
@@ -271,7 +306,37 @@ export class SimulationMatch {
     if (this.operational && this.phase !== 'ended') this.updateOperationalObjectives();
   }
 
-  act(role: Role | null, playerId: string, action: SimulationAction): TerminalResult | undefined {
+  getNotes(role: 'red' | 'blue') {
+    return this.notes[role].map((note) => ({ ...note }));
+  }
+
+  addNote(author: { id: string; name: string; role: Role | null }, action: Extract<SimulationAction, { kind: 'note' }>) {
+    const { id, name, role } = author;
+    if (!this.competition || (role !== 'red' && role !== 'blue')) throw new CommandError('Team notes are unavailable');
+    if (this.phase === 'ended') throw new CommandError('The match has ended');
+    const { requestId, text, deviceId } = action;
+    const notes = this.notes[role];
+    const same = notes.find((note) => note.authorId === id && note.requestId === requestId);
+    if (same) {
+      if (same.text !== text || same.deviceId !== deviceId) throw new CommandError('This note request was already used');
+      return false;
+    }
+    if (notes.length >= teamNoteLimit) throw new CommandError('This team has reached the match note limit');
+    if (deviceId && !this.knows(id, role, deviceId)) throw new CommandError('Choose a device known to your player');
+    notes.push({ requestId, text, deviceId, authorId: id, authorName: name, at: this.now });
+    return true;
+  }
+
+  act(role: Role | null, playerId: string, action: GameplayAction): TerminalResult | undefined {
+    this.actingTeam = role === 'red' || role === 'blue' ? role : undefined;
+    try {
+      return this.performAction(role, playerId, action);
+    } finally {
+      this.actingTeam = undefined;
+    }
+  }
+
+  private performAction(role: Role | null, playerId: string, action: GameplayAction): TerminalResult | undefined {
     if (this.phase === 'ended') throw new CommandError('The match has ended');
     if (action.kind === 'incident') {
       if (this.operational) throw new CommandError('Operational objectives require a virtual terminal');
@@ -326,7 +391,9 @@ export class SimulationMatch {
         }
       })
     };
+    const before = this.competition && this.availability.status(this.network);
     const result = interpret(context, action.command);
+    if (before) this.competition?.trackOutages(before, this.availability.status(this.network), role === 'blue');
     if (result.exitCode === 0 && context.cwd !== this.cwd(playerId, base.id) &&
         this.shells.get(playerId)?.get(base.id) === shell) {
       if (shell) shell.cwd = context.cwd;
@@ -338,7 +405,7 @@ export class SimulationMatch {
     }
     if (this.operational) {
       this.closeUnreachableShells();
-      this.updateOperationalObjectives();
+      this.updateOperationalObjectives(role === 'blue' && result.exitCode === 0);
       this.reviewAccess();
     } else this.evaluateRecovery();
     return result;
@@ -443,7 +510,8 @@ export class SimulationMatch {
     this.objectiveNotice = this.assignedObjective
       ? 'Current objective exhausted. A new objective was assigned. Remaining match time is unchanged.'
       : 'Current objective exhausted. No further objective was assigned.';
-    this.recordObjective(this.incidents[1], 'All attempted access routes were blocked by verified defenses');
+    const event = this.recordObjective(this.incidents[1], 'All attempted access routes were blocked by verified defenses', 'blue');
+    this.competition?.award('account-activity', 'prevention', event);
   }
 
   private logConnection(source: Host, target: Host, protocol: ProbeProtocol, port: number,
@@ -550,7 +618,7 @@ export class SimulationMatch {
     throw new CommandError('Unsupported administrative syntax');
   }
 
-  private updateOperationalObjectives() {
+  private updateOperationalObjectives(blueResponse = false) {
     for (const id of this.redStoppedUnits) {
       if (this.network.service(id).startedAt !== null) this.redStoppedUnits.delete(id);
     }
@@ -568,7 +636,8 @@ export class SimulationMatch {
       if (!active[index] && !incident.recovered && ['pending', 'completed'].includes(incident.outcome)) {
         incident.recovered = true;
         if (incident.outcome === 'pending') incident.outcome = 'contained';
-        this.recordObjective(incident, 'Recovery verified');
+        const event = this.recordObjective(incident, 'Recovery verified');
+        if (blueResponse) this.competition?.award(incident.definition.id, 'remediation', event);
       }
     }
   }
@@ -646,22 +715,24 @@ export class SimulationMatch {
     }
   }
 
-  private recordObjective({ definition }: IncidentState, message: string) {
-    this.record(definition.deviceId, definition.unit, 'objective', 'info', `${definition.title}: ${message}`, true);
+  private recordObjective({ definition }: IncidentState, message: string, team?: 'blue' | 'red') {
+    return this.record(definition.deviceId, definition.unit, 'objective', 'info', `${definition.title}: ${message}`, true, team);
   }
 
   private record(deviceId: string | null, unit: string, kind: SimulationEvent['kind'],
-    severity: SimulationEvent['severity'], message: string, privateEvent?: true) {
+    severity: SimulationEvent['severity'], message: string, privateEvent?: true, team = this.actingTeam) {
     const collected = deviceId !== null && !privateEvent && (this.operational
       ? this.network.forwardingStatus(deviceId) === 'connected'
       : this.network.available(deviceId, collector));
-    this.events.push({ id: this.nextEventId++, at: this.now, deviceId, unit, kind, severity,
-      message, collected, ...(privateEvent && { private: true }) });
+    const event: JournalEntry = { id: this.nextEventId++, at: this.now, deviceId, unit, kind, severity,
+      message, collected, ...(privateEvent && { private: true }), ...(team && this.competition && { team }) };
+    this.events.push(event);
     if (this.events.length > logLimit) this.events.shift();
     if (deviceId && !privateEvent) {
       this.updateSyslog(deviceId);
       if (collected && deviceId !== 'soc-01') this.updateSyslog('soc-01');
     }
+    return event;
   }
 
   private updateSyslog(host: string) {

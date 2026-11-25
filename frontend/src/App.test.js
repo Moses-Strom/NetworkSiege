@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { webcrypto } from 'crypto';
 import { io } from 'socket.io-client';
 import App from './App';
 
@@ -40,6 +41,7 @@ function mockSocket() {
   };
 }
 
+beforeAll(() => { Object.defineProperty(window, 'crypto', { configurable: true, value: webcrypto }); });
 beforeEach(() => sessionStorage.clear());
 
 const stamp = 1_800_000_000_000;
@@ -83,6 +85,53 @@ function enterExercise(receive, snapshot, view) {
   expect(screen.getByText('Loading simulation…')).toBeInTheDocument();
   receive('simulation-snapshot', view);
 }
+
+test('posts a device note through the simulation and clears the draft after authoritative delivery', () => {
+  const { socket, receive } = mockSocket();
+  const view = { ...exercise, teamNotes: [] };
+  enterExercise(receive, blueRoom, view);
+  fireEvent.click(screen.getByRole('button', { name: 'Team notes' }));
+  const observation = screen.getByRole('textbox', { name: 'Observation' });
+  fireEvent.change(observation, { target: { value: ' Verify availability after reload. ' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Virtual device' }), { target: { value: 'web-01' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Post note' }));
+  const [event, { action, credential }] = socket.emit.mock.calls.at(-1);
+  expect(event).toBe('simulation-action');
+  expect(credential).toBe(guest.credential);
+  expect(action).toEqual({ kind: 'note', text: 'Verify availability after reload.', deviceId: 'web-01',
+    requestId: expect.stringMatching(/^[0-9a-f]{32}$/) });
+  expect(observation).toHaveValue(' Verify availability after reload. ');
+  receive('simulation-snapshot', { ...view, teamNotes: [{ ...action, authorId: guest.playerId, authorName: owner.name, at: stamp }] });
+  receive('simulation-reply', { roomId: room.roomId });
+  expect(observation).toHaveValue('');
+  expect(screen.getByText('Verify availability after reload.')).toBeVisible();
+});
+
+test('filters debrief scoring and shows the retained event’s collection status', () => {
+  const { receive } = mockSocket();
+  const ended = {
+    ...exercise, phase: 'ended', debrief: { winner: 'blue', availabilityPoints: 60, recoveryPoints: 0, objectivePoints: 30 },
+    score: { blue: 60, red: 30 },
+    scoreHistory: [
+      { at: stamp, category: 'availability', team: 'blue', points: 60, description: 'Required-service reachability' },
+      { at: stamp, category: 'objective', team: 'red', points: 30, description: 'Objective completed', eventId: 1 },
+    ],
+    events: [
+      { id: 1, at: stamp, kind: 'objective', team: 'red', observation: 'debrief', message: 'Response window completed' },
+      { id: 2, at: stamp, kind: 'service', team: 'blue', observation: 'central', message: 'Service restored' },
+    ],
+  };
+  enterExercise(receive, { ...blueRoom, phase: 'ended' }, ended);
+  fireEvent.click(screen.getByRole('button', { name: 'Scoring' }));
+  fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'objective' } });
+  expect(screen.getByText('· Objective completed', { exact: false })).toBeVisible();
+  expect(screen.queryByText('· Required-service reachability', { exact: false })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Match Results' }));
+  expect(screen.getByText('Reached central monitoring')).toBeVisible();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Show only events linked to points' }));
+  expect(screen.getByText('Revealed in debrief')).toBeVisible();
+  expect(screen.queryByText('Service restored')).not.toBeInTheDocument();
+});
 
 test('redeems private invitations through socket authentication and restricts room entry to the grant', () => {
   const { socket, receive } = mockSocket();

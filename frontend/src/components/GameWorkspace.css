@@ -62,6 +62,25 @@
 .objectives p { color: var(--muted); margin: 0; font-size: .88rem; }
 .objective-state { color: #afc9e0; font-size: .82rem; font-weight: 600; }
 .score-detail { color: var(--muted); margin: 0 0 var(--workspace-space); }
+.score-filters { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.score-toggle { display: flex; gap: 8px; align-items: center; margin: 0 0 12px; }
+.score-toggle input { width: auto; min-height: 0; margin: 0; }
+.event-observation { margin-top: 5px; }
+.chart-service { max-width: 320px; }
+.history-chart { margin: 16px 2px; min-width: 0; }
+.history-chart figcaption { font-weight: 600; font-size: .85rem; margin-bottom: 8px; }
+.history-plot { position: relative; height: 88px; margin: 0 4px; border-bottom: 1px solid var(--border);
+  background: repeating-linear-gradient(to top, transparent 0 calc(25% - 1px), #354454 calc(25% - 1px) 25%); }
+.history-plot span { position: absolute; height: 5px; width: 5px; transform: translate(-50%, 50%); border-radius: 50%; background: #a0c7ed; }
+.history-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: .75rem; margin: 5px 0 8px; }
+.history-chart summary { cursor: pointer; font-size: .8rem; }
+.history-data { max-height: 240px; overflow: auto; }
+.score-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; }
+.team-note-form { display: grid; justify-items: start; gap: 12px; margin: 0 0 16px; }
+.team-note-form label:first-child { width: 100%; }
+.team-note-form textarea { display: block; width: 100%; margin-top: 5px; padding: 8px; resize: vertical;
+  border: 1px solid var(--border); border-radius: 5px; background: #131c26; color: inherit; font: inherit; }
+.note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 680px) {
   .operations-grid { grid-template-columns: minmax(0, 1fr); }
   .segments { grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); }

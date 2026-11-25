@@ -48,15 +48,19 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
     links.push({ from: external, to: 'web-01', probe: 'HTTP', reachable: network.available(external, portal) });
   }
   const required = match.availability.status(network);
-  const scoring = calculateScore(required, match.operational ? 0 : match.incidents.filter(({ recovered }) => recovered).length,
+  const competition = match.competition;
+  const competitionScore = competition?.getScore(ended);
+  const scoring = competitionScore ?? calculateScore(required, match.operational ? 0 : match.incidents.filter(({ recovered }) => recovered).length,
     match.incidents.filter(({ outcome }) => outcome === 'completed').length,
     match.incidents.filter(({ outcome }) => outcome === 'exhausted').length);
   const collectorAvailable = network.available('soc-01', collector);
   const events = match.events.filter((event) => ended ||
     (blue && !event.private && (event.deviceId === null || event.collected)) ||
     (!blue && event.kind === 'phase'))
-    .map(({ id, at, deviceId, unit, kind, severity, message }, index) => ({
-      id: ended ? id : index + 1, at, deviceId, unit, kind, severity, message
+    .map(({ id, at, deviceId, unit, kind, severity, message, private: hidden, collected, team }, index): SimulationSnapshot['events'][number] => ({
+      id: ended ? id : index + 1, at, deviceId, unit, kind, severity, message,
+      ...(ended && { observation: hidden ? 'debrief' : deviceId === null ? 'match' : collected ? 'central' : 'local' }),
+      ...(ended && team && { team }),
     }));
   const activeIncident = match.incidents.some(({ outcome, recovered }) =>
     (outcome === 'pending' || outcome === 'completed') && !recovered);
@@ -79,6 +83,11 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
     ...(blue && !ended && { monitoringOnline: collectorAvailable }),
     ...(ended ? { score: scoring.score } : blue ? { score: { blue: scoring.score.blue } } :
       red ? { score: { red: scoring.score.red } } : {}),
+    ...(competition && (ended || blue || red) && {
+      scoreHistory: competition.history(ended, role, (id) => match.incidents.find(({ definition }) => definition.id === id)!.definition.title)
+    }),
+    ...(competition && ended && { availabilityHistory: competition.availabilityHistory() }),
+    ...(competition && (blue || red) && { teamNotes: match.getNotes(role) }),
     ...((red || ended) && {
       objectives: match.incidents.map(({ definition, outcome, resolvesAt }, index) => ({
         id: definition.id, title: definition.title, description: match.operational ? [
@@ -101,7 +110,8 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
       debrief: {
         winner: scoring.winner, availabilityPoints: scoring.availabilityPoints, recoveryPoints: scoring.recoveryPoints,
         objectivePoints: scoring.objectivePoints, timelineTruncated: match.timelineTruncated,
-        ...(match.operational && { preventionPoints: scoring.preventionPoints })
+        ...(match.operational && { preventionPoints: scoring.preventionPoints }),
+        ...(competitionScore && { disruptionPoints: competitionScore.disruptionPoints })
       }
     })
   };

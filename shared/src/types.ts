@@ -82,12 +82,22 @@ export interface RoomSnapshot {
   players: LobbyPlayerSnapshot[];
 }
 
+export const teamNoteLimit = 48;
+export const teamNoteTextLimit = 400;
+export const teamNoteActionSchema = z.object({
+  kind: z.literal('note'),
+  requestId: z.string().regex(/^[0-9a-f]{32}$/),
+  text: z.string().trim().min(1).max(teamNoteTextLimit),
+  deviceId: z.string().min(1).max(32).optional(),
+}).strict();
+
 export const SimulationActionSchema = z.object({
   roomId: z.string().min(1).max(256),
   credential: z.string().regex(/^[0-9a-f]{64}$/),
   action: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('terminal'), deviceId: z.string().min(1).max(32), command: z.string().min(1).max(512) }).strict(),
-    z.object({ kind: z.literal('incident'), incidentId: z.enum(['web-disruption', 'account-activity', 'config-drift']) }).strict()
+    z.object({ kind: z.literal('incident'), incidentId: z.enum(['web-disruption', 'account-activity', 'config-drift']) }).strict(),
+    teamNoteActionSchema,
   ])
 }).strict();
 
@@ -104,6 +114,8 @@ export interface SimulationEvent {
   kind: 'phase' | 'service' | 'incident' | 'defense' | 'objective';
   severity: EventSeverity;
   message: string;
+  team?: 'red' | 'blue';
+  observation?: 'match' | 'central' | 'local' | 'debrief';
 }
 
 export interface TerminalResult {
@@ -121,6 +133,33 @@ export interface RequiredServiceStatus {
   uptimePercent: number;
   availableMs: number;
   observedMs: number;
+}
+
+export type ScoreCategory = 'availability' | 'disruption' | 'objective' | 'prevention' | 'remediation';
+
+export interface ScoreEntry {
+  at: number;
+  team: 'blue' | 'red';
+  category: ScoreCategory;
+  points: number;
+  description: string;
+  eventId?: number;
+}
+
+export interface AvailabilitySample {
+  at: number;
+  availabilityPoints: number;
+  disruptionPoints: number;
+  uptime: number[];
+}
+
+export interface TeamNote {
+  requestId: string;
+  authorId: string;
+  authorName: string;
+  at: number;
+  text: string;
+  deviceId?: string;
 }
 
 export interface ObjectiveView {
@@ -155,6 +194,9 @@ export interface SimulationSnapshot {
   events: SimulationEvent[];
   requiredServices: RequiredServiceStatus[];
   score?: { blue?: number; red?: number };
+  scoreHistory?: ScoreEntry[];
+  availabilityHistory?: AvailabilitySample[];
+  teamNotes?: TeamNote[];
   objectives?: ObjectiveView[];
   monitoringOnline?: boolean;
   alert?: string;
@@ -168,6 +210,7 @@ export interface SimulationSnapshot {
     recoveryPoints: number;
     objectivePoints: number;
     preventionPoints?: number;
+    disruptionPoints?: number;
     timelineTruncated: boolean;
   };
 }

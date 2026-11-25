@@ -19,6 +19,8 @@ The backend uses the SQLite module included with [Node.js 26](https://nodejs.org
 
 The simulation snapshot contains absolute deadlines, hosts and interfaces, virtual filesystem entries and permissions, account state, applied SSH configuration, services and dependencies, routing policy, DNS records, firewall rule order and defaults, effective journal forwarder destinations, local and collected log state, terminal working directories and virtual SSH sessions, visibility discoveries, objectives, and uptime counters. The server validates shapes and cross-references and reattaches shell state to restored hosts and accounts. The scenario constructor provides the known topology and behavior for the format version. The snapshot supplies the actual modified state, including staged configuration files that can differ from the settings currently in effect.
 
+New Alpha 0.4B operational matches use simulation snapshot version 2 inside the existing SQLite schema. Version 2 adds 60 deterministic availability checkpoints, outage attribution, objective awards linked to event IDs, and bounded per-team notes. The reader still loads version 1 with its original scoring policy. A backend from before Alpha 0.4B cannot open a database containing version 2 simulation snapshots.
+
 Sockets, presence, pending browser requests, local terminal scrollback and drafts, and per-connection or in-memory request budgets are transient. Every restored player initially appears disconnected. Valid sessions restore existing membership and role. The original browser credential remains in the browser's session storage. A closed tab or a different profile may lack that credential.
 
 ## Commit and recovery guarantees
@@ -30,7 +32,7 @@ Sockets, presence, pending browser requests, local terminal scrollback and draft
 
 ## Size and retention
 
-Writes are scoped to the affected room. Polls and pure clock or uptime samples do not require a write because the simulation can replay those samples. A terminal action that changes state is committed synchronously before its reply. Existing command-rate limits, filesystem and firewall limits, and the 200-event timeline bound most snapshot growth. Local journal files and the central timeline retain the simulation's existing limits. SQLite reuses freed pages. Database files, expired identity records, and rooms whose players never return can accumulate over time. There is no automatic archival or room expiration. An explicit final leave closes and removes a room, and an open ended room continues to show its debrief. Historical full replay and administrator reassignment of an expired player's seat are outside this release.
+Writes are scoped to the affected room. The server can recompute clock and uptime samples since the last committed checkpoint. A terminal action or note that changes state is committed synchronously before its reply. Phase changes and final results are committed before publication. Existing command-rate, filesystem, firewall, timeline, and note limits bound snapshot growth. Score award descriptions survive timeline rotation even when their referenced event ages out. SQLite reuses freed pages. Database files, expired identity records, and rooms whose players never return can accumulate over time. An explicit final leave closes and removes a room. An open ended room continues to show its debrief after restart. Historical archiving, full replay, and administrator reassignment of an expired player's seat are future work.
 
 ## Back up and restore
 

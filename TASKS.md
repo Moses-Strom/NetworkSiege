@@ -86,3 +86,15 @@ Alpha 0.2 extends the Small Business Portal exercise. The [README](README.md#alp
 - [x] Verify expiration and revocation on restart, legacy invitation markers, and atomic SQLite recovery when invitation redemption is interrupted before commit.
 - [x] Verify browser reconnection without refresh using two separate Chrome sessions at 1280 and 390 pixels. Both regained their original identities and roles. Red recovered its SSH context and Blue recovered its forwarding state.
 - [x] Document deployment binding, durability, backup and recovery, and known limits. See [persistence operations and recovery](docs/PERSISTENCE.md).
+
+## Alpha 0.4B competition depth
+
+- [x] Score required-service reachability at deterministic Attack checkpoints, apply time-weighted self-disruption penalties, and issue once-per-objective awards. Domain tests distinguish a blocked running service from a reachable service and compare clock advances in one step versus many steps.
+- [x] Restore score history, note state, and final results across forced process exits. Load version 1 simulations under their original scoring policy. The new simulation snapshot format uses the existing SQLite tables.
+- [x] Show role-filtered live score history and a completed-match debrief with score and uptime charts, timeline filters, and event collection status. The debrief uses the retained journal and score samples.
+- [x] Persist author, time, and optional device on team notes. Real Socket.IO tests cover teammate delivery, opposing-team and cross-room isolation, size validation, retry deduplication, process restoration, and post-match write rejection.
+- [x] Verify the production build in three isolated headless Chrome sessions at desktop and 390-pixel mobile widths. Exercise virtual discovery, Blue preparation, note delivery, the objective response window, and restored scoring and debrief across two backend restarts.
+- [ ] Expand objectives and seeded balance coverage beyond the existing Small Business Portal routes.
+- [ ] Add an authorized completed-match archive and allow another round in the same room without overwriting earlier results.
+- [ ] Improve discovery-based service observations and inventory visualization.
+- [ ] Extend event retention and build a faithful replay engine.

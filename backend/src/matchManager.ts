@@ -210,7 +210,7 @@ export class MatchManager {
       throw new Error('All players must select a team, be connected and be ready');
     }
     const { durationMinutes, difficulty, ruleset, seed, preparationSeconds } = room.config;
-    room.simulation = new SimulationMatch(this.now(), durationMinutes, difficulty, ruleset !== 'classic', seed, preparationSeconds);
+    room.simulation = new SimulationMatch(this.now(), durationMinutes, difficulty, ruleset !== 'classic', seed, preparationSeconds, true);
     room.phase = room.simulation.phase;
     this.persist(roomId, room);
     this.publishSnapshot(roomId, room);
@@ -231,6 +231,19 @@ export class MatchManager {
     this.gameplayBudgets.set(player, budget);
     if (budget.remaining < 1) throw new Error('Too many simulation requests. Wait before trying again.');
     budget.remaining -= 1;
+
+    if (action.kind === 'note') {
+      if (simulation.addNote(player, action)) {
+        this.persist(roomId, room);
+        for (const teammate of room.players.values()) {
+          if (teammate.role !== player.role) continue;
+          const connection = this.authorizedConnection(teammate);
+          if (connection) this.sendSimulation(connection, roomId, room, teammate);
+        }
+      } else this.sendSimulation(socket, roomId, room, player);
+      socket.emit('simulation-reply', { roomId });
+      return;
+    }
 
     const priorEvent = simulation.eventVersion;
     const priorCwd = action.kind === 'terminal' ? simulation.cwd(player.id, action.deviceId) : undefined;

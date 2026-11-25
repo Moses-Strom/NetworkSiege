@@ -158,9 +158,11 @@ function request(player: Player, roomId: string) {
   return { roomId, credential: player.credential };
 }
 
-async function room(red: Player, blue: Player, roomId: string, settings = config) {
+async function room(red: Player, blue: Player, roomId: string, settings = config, additionalBlue?: Player) {
   await call(red.socket, 'create-room', { ...request(red, roomId), config: settings }, 'room-created');
-  for (const [player, role, playerName] of [[red, 'red', 'Red Operator'], [blue, 'blue', 'Blue Operator']] as const) {
+  const roster: [Player, Role, string][] = [[red, 'red', 'Red Operator'], [blue, 'blue', 'Blue Operator']];
+  if (additionalBlue) roster.push([additionalBlue, 'blue', 'Blue Teammate']);
+  for (const [player, role, playerName] of roster) {
     const payload = request(player, roomId);
     await call(player.socket, 'join-room', { ...payload, playerName }, 'room-snapshot');
     await call(player.socket, 'set-player-role', { ...payload, playerId: player.playerId, role }, 'room-snapshot');
@@ -202,14 +204,34 @@ it('recovers preparation, attack, scores and completed matches across process ki
   let url = await start();
   let red = await authenticate(url);
   let blue = await authenticate(url);
+  const teammate = await authenticate(url);
   const secondRed = await authenticate(url);
   const secondBlue = await authenticate(url);
   const first = 'first-room';
   const second = 'second-room';
-  const initial = await room(red, blue, first);
+  const initial = await room(red, blue, first, { ...config, maxBluePlayers: 2 }, teammate);
   expect(initial).toMatchObject({ phase: 'preparation', phaseEndsAt: epoch + 5000, matchEndsAt: epoch + 60000 });
   time(2000);
   await room(secondRed, secondBlue, second, { ...config, preparationSeconds: 45 });
+  const post = (player: Player, target: string, reply = 'simulation-reply', action = {}) =>
+    call(player.socket, 'simulation-action', { ...request(player, target), action: {
+      kind: 'note', requestId: 'a'.repeat(32), text: 'Check portal reachability', deviceId: 'web-01', ...action,
+    } }, reply);
+  await readView(teammate, first);
+  const teammateUpdate = next<SimulationSnapshot>(teammate.socket, 'simulation-snapshot');
+  const note = { text: 'Check portal reachability', deviceId: 'web-01', at: epoch + 2000,
+    authorId: blue.playerId, authorName: 'Blue Operator' };
+  await post(blue, first);
+  expect((await teammateUpdate).teamNotes).toEqual([expect.objectContaining(note)]);
+  await post(blue, first);
+  expect((await readView(blue, first)).teamNotes).toHaveLength(1);
+  await expect(post(blue, first, 'error', { text: 'Different text with the same request ID' }))
+    .resolves.toMatchObject({ message: 'This note request was already used' });
+  expect((await readView(red, first)).teamNotes).toEqual([]);
+  await expect(post(secondBlue, first, 'error')).resolves.toMatchObject({ message: 'Authentication required for simulation action' });
+  await expect(post(red, first, 'error')).resolves.toMatchObject({ message: 'Choose a device known to your player' });
+  await expect(post(blue, first, 'error', { text: 'x'.repeat(401) }))
+    .resolves.toMatchObject({ message: 'Invalid simulation action payload' });
   await terminal(blue, first, 'web-01', 'sudo ufw default allow incoming');
   await terminal(blue, first, 'web-01', 'sudo ufw deny out 19532/tcp');
   await terminal(blue, first, 'web-01', 'sudo ufw enable');
@@ -226,10 +248,15 @@ it('recovers preparation, attack, scores and completed matches across process ki
   expect(duringPrep.snapshot).toMatchObject({ phase: 'preparation', ownerPlayerId: red.playerId, players: [
     { id: red.playerId, name: 'Red Operator', role: 'red', isReady: true, connected: true },
     { id: blue.playerId, name: 'Blue Operator', role: 'blue', isReady: true, connected: false },
+    { id: teammate.playerId, name: 'Blue Teammate', role: 'blue', isReady: true, connected: false },
   ] });
   expect(duringPrep.view.phaseEndsAt).toBe(initial.phaseEndsAt);
   expect(duringPrep.view.devices.map(({ id }) => id)).toEqual(['red-01']);
-  blue = (await restore(url, blue, 'blue')).player;
+  const blueDuringPrep = await restore(url, blue, 'blue');
+  blue = blueDuringPrep.player;
+  expect(blueDuringPrep.view.teamNotes).toEqual([expect.objectContaining(note)]);
+  expect((await restore(url, teammate, 'blue')).view.teamNotes).toEqual([expect.objectContaining(note)]);
+  expect(duringPrep.view.teamNotes).toEqual([]);
   const isolated = await restore(url, secondRed, 'red');
   expect(isolated.snapshot.roomId).toBe(second);
   expect(isolated.view.phaseEndsAt).toBe(epoch + 47000);
@@ -278,6 +305,11 @@ it('recovers preparation, attack, scores and completed matches across process ki
   const scored = await restore(url, red, 'red');
   red = scored.player;
   expect(scored.view.score).toEqual({ red: 60 });
+  expect(scored.view.scoreHistory).toEqual([
+    expect.objectContaining({ category: 'objective', at: epoch + 25000, points: 30 }),
+    expect.objectContaining({ category: 'objective', at: epoch + 25000, points: 30 }),
+  ]);
+  expect(scored.view.scoreHistory?.every((entry) => entry.eventId === undefined)).toBe(true);
   expect(scored.view.objectives?.slice(0, 2).every(({ outcome }) => outcome === 'completed')).toBe(true);
   blue = (await restore(url, blue, 'blue')).player;
   expect((await terminal(blue, first, 'web-01', 'sudo cat /etc/ssh/sshd_config')).output).toContain('PubkeyAuthentication no');
@@ -286,12 +318,20 @@ it('recovers preparation, attack, scores and completed matches across process ki
   await terminal(blue, first, 'web-01', 'sudo systemctl reload journal-forwarding');
   await terminal(blue, first, 'web-01', 'sudo systemctl start nginx');
   const continued = await readView(blue, first);
+  expect(continued.scoreHistory?.every(({ category }) => category === 'availability' || category === 'disruption')).toBe(true);
   expect(continued.devices.find(({ id }) => id === 'web-01')?.forwarding).toBe('connected');
   expect(continued.events.some(({ message }) => message.includes('nginx started'))).toBe(true);
   time(60000);
   const finished = await readView(red, first);
+  expect(finished.teamNotes).toEqual([]);
   expect(finished.phase).toBe('ended');
   expect(finished.debrief?.objectivePoints).toBe(60);
+  expect(finished.debrief?.recoveryPoints).toBe(10);
+  const remediation = finished.scoreHistory?.find(({ category }) => category === 'remediation');
+  expect(finished.events.find(({ id }) => id === remediation?.eventId)).toMatchObject({
+    message: expect.stringContaining('Recovery verified'), observation: 'debrief', team: 'blue',
+  });
+  expect(finished.availabilityHistory).toHaveLength(60);
   expect(finished.requiredServices.find(({ id }) => id === 'web-01/nginx')).toMatchObject({
     observedMs: 55000, availableMs: 34999,
   });
@@ -301,8 +341,11 @@ it('recovers preparation, attack, scores and completed matches across process ki
   time(63000);
   url = await start();
   const recoveredBlue = await restore(url, blue, 'blue');
+  await expect(post(recoveredBlue.player, first, 'error')).resolves.toMatchObject({ message: 'The match has ended' });
+  expect(recoveredBlue.view.teamNotes).toEqual([expect.objectContaining(note)]);
   expect(recoveredBlue.view).toMatchObject({
     phase: 'ended', score: finished.score, events: finished.events, debrief: finished.debrief,
+    scoreHistory: finished.scoreHistory, availabilityHistory: finished.availabilityHistory,
   });
   const recoveredRed = (await restore(url, red, 'red')).player;
   await call(recoveredRed.socket, 'leave-room', request(recoveredRed, first), 'room-left');

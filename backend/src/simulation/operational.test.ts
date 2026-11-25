@@ -10,6 +10,55 @@ const run = (match: SimulationMatch, command: string, role: 'red' | 'blue' = 'bl
 const support = 'ssh -i support-card support@portal.siege.test';
 const release = 'ssh -i release-card release@portal.siege.test';
 
+it('scores reachable uptime and charges Blue once for the duration of its own outage', () => {
+  const match = new SimulationMatch(1000, 1, 'hard', true, 'beta', 5, true);
+  for (const command of ['ufw deny 80', 'ufw allow 80', 'ufw allow 22', 'ufw enable']) {
+    expect(run(match, 'sudo ' + command).exitCode).toBe(0);
+  }
+  expect(view(match, 'blue').devices[0].services).toEqual(expect.arrayContaining([
+    expect.objectContaining({ unit: 'nginx', running: true, available: false }),
+  ]));
+  expect(view(match, 'blue').scoreHistory).toEqual([]);
+  match.advance(match.preparationEndsAt + 5000);
+  expect(run(match, 'pwd').exitCode).toBe(0);
+  match.advance(match.preparationEndsAt + 10000);
+  expect(run(match, 'sudo ufw delete deny 80').exitCode).toBe(0);
+  expect(view(match, 'red').scoreHistory).toEqual([]);
+  expect(view(match, 'spectator').scoreHistory).toBeUndefined();
+  match.advance(match.endsAt);
+  const result = view(match, 'blue');
+  expect(result.debrief).toMatchObject({ availabilityPoints: 56, disruptionPoints: 1, recoveryPoints: 0 });
+  expect(result.scoreHistory?.filter(({ category }) => category === 'disruption')).toEqual([
+    expect.objectContaining({ points: -1, team: 'blue' }),
+  ]);
+  expect(result.scoreHistory?.reduce((total, entry) => total + entry.points, 0)).toBe(result.score?.blue);
+  expect(result.availabilityHistory).toHaveLength(60);
+  expect(result.availabilityHistory?.at(-1)).toMatchObject({ at: match.endsAt, uptime: [81.8, 100, 100] });
+  match.advance(match.endsAt + 1000);
+  expect(view(match, 'blue')).toEqual(result);
+});
+
+it('uses deterministic score checkpoints and restores legacy scoring without rewriting results', () => {
+  const config = {
+    maxRedPlayers: 1, maxBluePlayers: 1, maxSpectators: 0, durationMinutes: 1,
+    difficulty: 'hard', ruleset: 'operational', seed: 'beta', preparationSeconds: 5,
+  } as const;
+  const fast = new SimulationMatch(1000, 1, 'hard', true, 'beta', 5, true);
+  const stepwise = new SimulationMatch(1000, 1, 'hard', true, 'beta', 5, true);
+  fast.advance(fast.endsAt);
+  for (let time = stepwise.startedAt; time < stepwise.endsAt; time += 1333) stepwise.advance(time);
+  stepwise.advance(stepwise.endsAt);
+  expect(view(stepwise, 'blue')).toEqual(view(fast, 'blue'));
+  const persisted = (match: SimulationMatch) => JSON.parse(JSON.stringify(match.snapshot()));
+  expect(view(SimulationMatch.restore(persisted(fast), config, new Map()), 'blue')).toEqual(view(fast, 'blue'));
+  const legacy = start();
+  legacy.advance(legacy.endsAt);
+  expect(persisted(legacy).version).toBe(1);
+  const restored = view(SimulationMatch.restore(persisted(legacy), config, new Map()), 'blue');
+  expect(restored).toEqual(view(legacy, 'blue'));
+  expect(restored.scoreHistory).toBeUndefined();
+});
+
 it('keeps discovery and console access per player, with deterministic seeded addresses', () => {
   const match = start();
   expect(view(match, 'red').devices.map(({ id }) => id)).toEqual(['red-01']);
