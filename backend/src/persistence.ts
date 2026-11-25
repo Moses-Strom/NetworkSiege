@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { z } from 'zod';
+import { MatchArchive, matchArchiveSchema, matchIdSchema, projectArchive, summarizeArchive } from './matchArchive';
 import type { Session } from './sessionManager';
 import { playerId, timestamp } from './simulation/snapshotValidation';
 
@@ -34,6 +35,22 @@ const migrations = [
       checksum TEXT NOT NULL
     ) STRICT;
   `,
+  `
+    CREATE TABLE match_archives (
+      match_id TEXT PRIMARY KEY NOT NULL,
+      room_id TEXT NOT NULL,
+      completed_at INTEGER NOT NULL,
+      snapshot TEXT NOT NULL,
+      checksum TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE archive_members (
+      match_id TEXT NOT NULL REFERENCES match_archives(match_id),
+      player_id TEXT NOT NULL REFERENCES sessions(player_id),
+      completed_at INTEGER NOT NULL,
+      PRIMARY KEY (match_id, player_id)
+    ) STRICT;
+    CREATE INDEX archive_member_history ON archive_members (player_id, completed_at DESC, match_id DESC);
+  `,
 ];
 
 export const inviteHash = z.string().regex(/^[0-9a-f]{64}$/);
@@ -49,6 +66,19 @@ const grantRow = z.object({
   invite_expires_at: timestamp,
 });
 const roomRow = z.object({ room_id: roomId, owner_id: playerId, snapshot: z.string(), checksum: inviteHash });
+const archiveRow = z.object({
+  match_id: matchIdSchema, room_id: roomId, completed_at: timestamp, snapshot: z.string(), checksum: inviteHash,
+});
+export const historyCursor = z.string().max(55).transform((input, context) => {
+  const [time, id, ...extra] = input.split('/');
+  const at = Number(time);
+  if (extra.length || String(at) !== time || !timestamp.safeParse(at).success || !matchIdSchema.safeParse(id).success) {
+    context.addIssue({ code: 'custom', message: 'Invalid history cursor' });
+    return z.NEVER;
+  }
+  return { at, id };
+});
+const historyLimit = 20;
 
 export type StoredGrant = { hash: string; roomId: string; host: boolean; inviteExpiresAt: number };
 
@@ -64,6 +94,8 @@ export class Persistence {
   private readonly rotateSession: StatementSync;
   private readonly saveRoom: StatementSync;
   private readonly deleteRoom: StatementSync;
+  private readonly insertArchive: StatementSync;
+  private readonly insertArchiveMember: StatementSync;
   private onWriteFailure?: (error: unknown) => never;
 
   constructor(file: string, scope: string) {
@@ -113,6 +145,8 @@ export class Persistence {
           checksum = excluded.checksum WHERE rooms.checksum <> excluded.checksum
       `);
       this.deleteRoom = this.db.prepare('DELETE FROM rooms WHERE room_id = ?');
+      this.insertArchive = this.db.prepare('INSERT INTO match_archives VALUES (?, ?, ?, ?, ?)');
+      this.insertArchiveMember = this.db.prepare('INSERT INTO archive_members VALUES (?, ?, ?)');
     } catch (error) {
       this.db.close();
       throw new Error(`Cannot initialize Network Siege database at ${file}: ${(error as Error).message}`);
@@ -169,11 +203,77 @@ export class Persistence {
     this.write(() => this.rotateSession.run(session.credentialHash, session.playerId));
   }
 
-  putRoom(id: string, ownerId: string, value: unknown) {
+  putRoom(id: string, ownerId: string, value: unknown, archive?: () => MatchArchive) {
     this.write(() => {
       const snapshot = JSON.stringify(value);
-      this.saveRoom.run(id, ownerId, snapshot, checksum(id, ownerId, snapshot));
+      const save = () => this.saveRoom.run(id, ownerId, snapshot, checksum(id, ownerId, snapshot));
+      if (!archive) {
+        save();
+        return;
+      }
+      this.transaction(() => {
+        const record = archive();
+        const json = JSON.stringify(record);
+        this.insertArchive.run(record.matchId, record.roomId, record.completedAt, json,
+          checksum(record.matchId, record.roomId, json));
+        for (const { id } of record.participants) this.insertArchiveMember.run(record.matchId, id, record.completedAt);
+        save();
+      });
     });
+  }
+
+  validateArchives(roomGranted: (playerId: string, roomId: string) => boolean) {
+    const members = this.db.prepare('SELECT player_id, completed_at FROM archive_members WHERE match_id = ?');
+    for (const row of this.db.prepare('SELECT * FROM match_archives').iterate()) {
+      const archive = this.parseArchive(row);
+      const indexed = new Map(members.all(archive.matchId).map(({ player_id, completed_at }) => [player_id, completed_at]));
+      if (indexed.size !== archive.participants.length || archive.participants.some(({ id }) =>
+        indexed.get(id) !== archive.completedAt || !roomGranted(id, archive.roomId))) {
+        throw new Error('Invalid archive membership index for ' + archive.matchId);
+      }
+    }
+  }
+
+  getArchive(matchId: string) {
+    const row = this.db.prepare('SELECT * FROM match_archives WHERE match_id = ?').get(matchId);
+    return row && this.parseArchive(row);
+  }
+
+  listHistory(player: string, room: string | undefined, cursor: z.infer<typeof historyCursor> | undefined) {
+    const rows = this.db.prepare(`
+      SELECT a.* FROM archive_members m JOIN match_archives a ON a.match_id = m.match_id
+      WHERE m.player_id = ? AND (m.completed_at, m.match_id) < (?, ?)
+        AND (? IS NULL OR a.room_id = ?)
+      ORDER BY m.completed_at DESC, m.match_id DESC LIMIT ?
+    `).all(player, cursor?.at ?? Number.MAX_SAFE_INTEGER, cursor?.id ?? '', room ?? null, room ?? null, historyLimit + 1);
+    const entries = rows.slice(0, historyLimit).map((row) => summarizeArchive(this.parseArchive(row)));
+    const last = entries.at(-1);
+    return { entries, ...(last && rows.length > historyLimit && { nextCursor: last.completedAt + '/' + last.matchId }) };
+  }
+
+  readHistory(player: string, matchId: string, room: string) {
+    const row = this.db.prepare(`
+      SELECT a.* FROM archive_members m JOIN match_archives a ON a.match_id = m.match_id
+      WHERE m.player_id = ? AND m.match_id = ? AND a.room_id = ?
+    `).get(player, matchId, room);
+    if (!row) return undefined;
+    const archive = this.parseArchive(row);
+    const participant = archive.participants.find(({ id }) => id === player);
+    return participant && projectArchive(archive, participant.role);
+  }
+
+  private parseArchive(record: unknown): MatchArchive {
+    const row = archiveRow.parse(record);
+    try {
+      if (checksum(row.match_id, row.room_id, row.snapshot) !== row.checksum) throw new Error('checksum mismatch');
+      const archive = matchArchiveSchema.parse(JSON.parse(row.snapshot));
+      if (archive.matchId !== row.match_id || archive.roomId !== row.room_id || archive.completedAt !== row.completed_at) {
+        throw new Error('metadata mismatch');
+      }
+      return archive;
+    } catch (error) {
+      throw new Error(`Invalid match archive ${row.match_id}: ${(error as Error).message}`);
+    }
   }
 
   removeRoom(id: string) {

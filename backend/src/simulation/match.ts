@@ -10,7 +10,7 @@ import { checkedMap, checkKeys, playerId, portNumber, timestamp, virtualPath } f
 import { interpret, TerminalContext } from './terminal';
 
 export const responseWindowMs = 20_000;
-const logLimit = 200;
+export const debriefEventLimit = 200;
 type JournalEntry = SimulationEvent & { collected: boolean; private?: true };
 type GameplayAction = Exclude<SimulationAction, { kind: 'note' }>;
 type RemoteShell = { base: Host; host: Host; user: Account; cwd: string; role: Role; port: number };
@@ -42,7 +42,7 @@ const snapshotSchema = z.object({
     unit: z.string(), kind: z.enum(['phase', 'service', 'incident', 'defense', 'objective']),
     severity: EventSeveritySchema, message: z.string(), collected: z.boolean(), private: z.literal(true).optional(),
     team: z.enum(['red', 'blue']).optional(),
-  }).strict()).min(1).max(logLimit),
+  }).strict()).min(1).max(debriefEventLimit),
   directories: keyed(playerId, keyed(deviceId, virtualPath)),
   discovered: keyed(playerId, z.array(deviceId)),
   shells: keyed(playerId, keyed(deviceId, z.object({
@@ -727,7 +727,7 @@ export class SimulationMatch {
     const event: JournalEntry = { id: this.nextEventId++, at: this.now, deviceId, unit, kind, severity,
       message, collected, ...(privateEvent && { private: true }), ...(team && this.competition && { team }) };
     this.events.push(event);
-    if (this.events.length > logLimit) this.events.shift();
+    if (this.events.length > debriefEventLimit) this.events.shift();
     if (deviceId && !privateEvent) {
       this.updateSyslog(deviceId);
       if (collected && deviceId !== 'soc-01') this.updateSyslog('soc-01');

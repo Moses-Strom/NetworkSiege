@@ -95,6 +95,15 @@ Alpha 0.2 extends the Small Business Portal exercise. The [README](README.md#alp
 - [x] Persist author, time, and optional device on team notes. Real Socket.IO tests cover teammate delivery, opposing-team and cross-room isolation, size validation, retry deduplication, process restoration, and post-match write rejection.
 - [x] Verify the production build in three isolated headless Chrome sessions at desktop and 390-pixel mobile widths. Exercise virtual discovery, Blue preparation, note delivery, the objective response window, and restored scoring and debrief across two backend restarts.
 - [ ] Expand objectives and seeded balance coverage beyond the existing Small Business Portal routes.
-- [ ] Add an authorized completed-match archive and allow another round in the same room without overwriting earlier results.
+- [x] Add an authorized completed-match archive and allow another round in the same room without overwriting earlier results.
 - [ ] Improve discovery-based service observations and inventory visualization.
 - [ ] Extend event retention and build a faithful replay engine.
+
+## Alpha 0.4C match archive and rematch lifecycle
+
+- [x] Commit the final room checkpoint, immutable historical result, and participant index atomically in SQLite. Verify migration of retained Alpha 0.4A and 0.4B snapshots, crash rollback, restart completion without duplication, archive checksum diagnostics, and history after room deletion.
+- [x] Enforce historical participation, room scope in private mode, and original-team note visibility. Verify unknown and cross-room requests, departed participant access, session expiry, invitation revocation, same-time cursor pagination, and the 200-event retention gap with real Socket.IO clients.
+- [x] Let the current owner open a rematch lobby with validated settings. Verify readiness reset, fresh match IDs and service state, stale request rejection, ownership transfer, restart between rounds, and unchanged earlier results.
+- [x] Verify the production Match History and rematch workflow with Chrome at 1280 and 390 pixels. Complete two rounds in the same room, open history while the second match runs, inspect historical charts, event filters, and note visibility, restart the backend, and reopen both archives from the existing sessions.
+- [x] Pass 258 backend tests and 11 frontend tests. Build and type-check shared, backend, and frontend.
+- [ ] Define archive retention, durable identity recovery, and handling of expired players' seats.

@@ -313,6 +313,7 @@ it('synchronizes the roster, capacities, readiness and start across room members
   const started = await update(owner, audience, 'start-match', roomRequest(owner, roomId));
   expect(started).toEqual({
     roomId,
+    matchId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     ownerPlayerId: owner.playerId,
     phase: 'preparation',
     settings: { maxRedPlayers: 1, maxBluePlayers: 1, maxSpectators: 1, difficulty: 'normal', durationMinutes: 30 },

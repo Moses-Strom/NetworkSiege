@@ -76,6 +76,7 @@ export interface LobbyPlayerSnapshot {
 
 export interface RoomSnapshot {
   roomId: string;
+  matchId?: string;
   ownerPlayerId: string;
   phase: MatchPhase;
   settings: Omit<MatchConfig, 'seed'>;
@@ -94,6 +95,7 @@ export const teamNoteActionSchema = z.object({
 export const SimulationActionSchema = z.object({
   roomId: z.string().min(1).max(256),
   credential: z.string().regex(/^[0-9a-f]{64}$/),
+  matchId: z.string().uuid().optional(),
   action: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('terminal'), deviceId: z.string().min(1).max(32), command: z.string().min(1).max(512) }).strict(),
     z.object({ kind: z.literal('incident'), incidentId: z.enum(['web-disruption', 'account-activity', 'config-drift']) }).strict(),
@@ -217,7 +219,34 @@ export interface SimulationSnapshot {
 
 export interface SimulationReply {
   roomId: string;
+  matchId?: string;
   result?: TerminalResult;
+}
+
+export type RematchSettings = Pick<MatchConfig, 'difficulty' | 'durationMinutes' | 'preparationSeconds' | 'seed'>;
+export type HistoricalPlayer = { id: string; name: string; role: Role };
+export interface MatchHistoryEntry {
+  matchId: string;
+  roomId: string;
+  scenario: string;
+  startedAt: number;
+  completedAt: number;
+  difficulty: MatchConfig['difficulty'];
+  participants: Pick<HistoricalPlayer, 'name' | 'role'>[];
+  score: { blue: number; red: number };
+  winner: 'blue' | 'red' | 'tie';
+}
+export interface MatchHistoryPage {
+  entries: MatchHistoryEntry[];
+  nextCursor?: string;
+}
+export interface HistoricalMatch {
+  summary: MatchHistoryEntry;
+  settings: MatchConfig;
+  scoringVersion: 'legacy-v1' | 'competition-v2';
+  rosterSource: 'start' | 'legacy-room';
+  omittedEvents: number;
+  view: SimulationSnapshot;
 }
 
 // Basic match schema

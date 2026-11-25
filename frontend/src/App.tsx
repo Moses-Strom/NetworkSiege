@@ -110,6 +110,41 @@ function RoomEntry({ lobby }: { lobby: ReturnType<typeof useLobby> }) {
   );
 }
 
+function RematchForm({ lobby, settings, available }: {
+  lobby: ReturnType<typeof useLobby>; settings: RoomSnapshot['settings']; available: boolean;
+}) {
+  function prepare(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const preparation = fields.get('preparation');
+    lobby.prepareRematch({
+      difficulty: fields.get('difficulty') as MatchConfig['difficulty'],
+      durationMinutes: Number(fields.get('duration')),
+      seed: String(fields.get('seed') ?? '').trim() || randomHex(16),
+      ...(preparation && { preparationSeconds: Number(preparation) }),
+    });
+  }
+  return <details className="panel rematch-settings">
+    <summary>Set up rematch</summary>
+    <form onSubmit={prepare}>
+      <fieldset disabled={!available}>
+        <div className="settings-grid">
+          <label>Duration (minutes)<input name="duration" type="number" min="1" max="1440" required
+            defaultValue={settings.durationMinutes} /></label>
+          <label>Preparation (seconds)<input name="preparation" type="number" min="5" max="3600" placeholder="Automatic"
+            defaultValue={settings.preparationSeconds} /></label>
+          <label>Difficulty<select name="difficulty" defaultValue={settings.difficulty}>
+            {Object.entries(difficultyLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label>Scenario seed (optional)<input name="seed" maxLength={128} autoComplete="off" /></label>
+        </div>
+        <p className="hint">Players keep their current roles and mark themselves ready again before the owner starts.</p>
+        <button type="submit" className="primary">Open rematch lobby</button>
+      </fieldset>
+    </form>
+  </details>;
+}
+
 function Room({ lobby, snapshot }: { lobby: ReturnType<typeof useLobby>; snapshot: RoomSnapshot }) {
   const { roomId, ownerPlayerId, players, phase, settings } = snapshot;
   const self = players.find(({ id }) => id === lobby.playerId);
@@ -118,8 +153,12 @@ function Room({ lobby, snapshot }: { lobby: ReturnType<typeof useLobby>; snapsho
   const inLobby = phase === 'lobby';
   const available = lobby.connection === 'online' && !lobby.busy && self?.connected;
   if (!inLobby && lobby.simulation?.roomId === roomId) {
-    return <GameWorkspace key={roomId} view={lobby.simulation} lobby={lobby}
-      connected={Boolean(self?.connected && lobby.simulation.phase === phase)} />;
+    return <>
+      {phase === 'ended' && isOwner && snapshot.matchId &&
+        <RematchForm lobby={lobby} settings={settings} available={Boolean(available)} />}
+      <GameWorkspace key={snapshot.matchId ?? roomId} view={lobby.simulation} lobby={lobby}
+        connected={Boolean(self?.connected && lobby.simulation.phase === phase)} />
+    </>;
   }
   if (!inLobby) {
     return (
@@ -247,14 +286,66 @@ function Invitation({ redeem, connecting }: { redeem: (value: string) => void; c
   </section>;
 }
 
+function MatchHistory({ lobby, returnToRoom }: { lobby: ReturnType<typeof useLobby>; returnToRoom: () => void }) {
+  const online = lobby.connection === 'online';
+  const room = lobby.privateGrant?.roomId;
+  const match = lobby.historicalMatch;
+  const page = lobby.historyPage;
+  return <section aria-label="Match History">
+    <div className="room-heading">
+      <div className="page-heading"><h1>Match History</h1></div>
+      <button className="secondary" onClick={returnToRoom}>{lobby.snapshot ? 'Return to room' : 'Return to lobby'}</button>
+    </div>
+    {!online ? <p role="status">Reconnect to access your match history.</p> : match ? <>
+      <button className="secondary" disabled={lobby.busy} onClick={() => lobby.listHistory(room)}>Back to history</button>
+      <p className="hint">
+        Finished {new Date(match.summary.completedAt).toLocaleString()} · {difficultyLabels[match.summary.difficulty]} ·
+        {' '}Seed <code className="archive-seed">{match.settings.seed}</code> ·
+        {' '}Scoring {match.scoringVersion === 'competition-v2' ? 'Competition v2' : 'Legacy v1'}
+      </p>
+      <p className="hint">Started {new Date(match.summary.startedAt).toLocaleString()} ·
+        {' '}{match.settings.ruleset === 'classic' ? 'Classic' : 'Operational'} ruleset</p>
+      <p className="hint">Up to 200 events are retained per match. {match.omittedEvents > 0 &&
+        `${match.omittedEvents} earlier events fell outside that limit.`}</p>
+      {match.rosterSource === 'legacy-room' && <p className="hint">Participant list reflects the retained room at migration.</p>}
+      <GameWorkspace key={match.summary.matchId} view={match.view} lobby={lobby} connected={false} historical />
+    </> : <>
+      <div className="match-actions">
+        <button className="secondary" disabled={lobby.busy} onClick={() => lobby.listHistory(room)}>Latest matches</button>
+        {page?.nextCursor && <button className="secondary" disabled={lobby.busy}
+          onClick={() => lobby.listHistory(room, page.nextCursor)}>Older matches</button>}
+      </div>
+      {!page && lobby.busy && <p role="status">Loading match history…</p>}
+      {page?.entries.length === 0 && <p>No completed matches yet.</p>}
+      <ul className="archive-list">
+        {page?.entries.map(({ matchId, roomId, scenario, difficulty, completedAt, participants, score, winner }) =>
+          <li className="panel archive-entry" key={matchId}>
+            <div>
+              <h2>{scenario}</h2>
+              <p>{new Date(completedAt).toLocaleString()} · {difficultyLabels[difficulty]} · Room <code>{roomId}</code></p>
+              <p>{participants.map(({ name, role }) => `${name} (${roleLabels[role]})`).join(', ')}</p>
+            </div>
+            <div>
+              <p>Red {score.red} · Blue {score.blue} · {winner === 'tie' ? 'Tie' : `${roleLabels[winner]} wins`}</p>
+              <button className="secondary" disabled={lobby.busy} onClick={() => lobby.readHistory(roomId, matchId)}>Open debrief</button>
+            </div>
+          </li>)}
+      </ul>
+    </>}
+  </section>;
+}
+
 export default function App() {
   const lobby = useLobby();
+  const [showHistory, setShowHistory] = useState(false);
   return (
     <>
       <header className="site-header">
         <div className="header-inner">
           <span className="brand">Network Siege</span>
           <div className="connection">
+            {!showHistory && lobby.connection === 'online' && <button className="secondary" disabled={lobby.busy}
+              onClick={() => { setShowHistory(true); lobby.listHistory(lobby.privateGrant?.roomId); }}>Match History</button>}
             <span className="status" role="status" data-online={lobby.connection === 'online'}>{connectionLabels[lobby.connection]}</span>
             {lobby.connection === 'offline' && !lobby.inviteRequired && <button className="secondary" onClick={lobby.reconnect}>Reconnect</button>}
           </div>
@@ -263,8 +354,12 @@ export default function App() {
       <main>
         {lobby.error && <p className="message error" role="alert">{lobby.error}</p>}
         {lobby.notice && <p className="message" role="status">{lobby.notice}</p>}
-        {lobby.inviteRequired ? <Invitation redeem={lobby.redeem} connecting={lobby.connection === 'connecting'} /> :
-          lobby.snapshot ? <Room lobby={lobby} snapshot={lobby.snapshot} /> : <RoomEntry lobby={lobby} />}
+        {lobby.inviteRequired ? <Invitation redeem={lobby.redeem} connecting={lobby.connection === 'connecting'} /> : <>
+          <div hidden={showHistory}>
+            {lobby.snapshot ? <Room lobby={lobby} snapshot={lobby.snapshot} /> : <RoomEntry lobby={lobby} />}
+          </div>
+          {showHistory && <MatchHistory lobby={lobby} returnToRoom={() => setShowHistory(false)} />}
+        </>}
       </main>
     </>
   );

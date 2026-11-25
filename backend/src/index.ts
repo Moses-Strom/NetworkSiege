@@ -5,9 +5,10 @@ import path from 'path';
 import { z } from 'zod';
 import { MatchConfigSchema, RoleSchema, SimulationActionSchema } from '../../shared';
 import { clearAllMatchRooms, MatchManager, validatePlayerAuthorization } from './matchManager';
+import { matchIdSchema } from './matchArchive';
 import { SessionManager } from './sessionManager';
 import { PrivateAccess, readInvitations } from './privateAccess';
-import { Persistence } from './persistence';
+import { historyCursor, Persistence, roomId as roomIdSchema } from './persistence';
 
 const nonblank = z.string().refine((value) => value.trim().length > 0);
 const roomRequest = z.object({ roomId: z.string().max(256).pipe(nonblank), credential: nonblank });
@@ -16,8 +17,21 @@ const createRoomPayloadSchema = roomRequest.extend({
   credential: z.string().regex(/^[0-9a-f]{64}$/),
   config: MatchConfigSchema
 });
-const readyRequest = roomRequest.extend({ playerId: nonblank, isReady: z.boolean() });
-const roleRequest = roomRequest.extend({ playerId: nonblank, role: RoleSchema });
+const matchRequest = roomRequest.extend({ matchId: matchIdSchema.optional() });
+const readyRequest = matchRequest.extend({ playerId: nonblank, isReady: z.boolean() });
+const roleRequest = matchRequest.extend({ playerId: nonblank, role: RoleSchema });
+const historyRequest = z.object({
+  credential: z.string().regex(/^[0-9a-f]{64}$/), roomId: roomIdSchema.optional(),
+}).strict();
+const rematchRequest = historyRequest.extend({
+  roomId: roomIdSchema, matchId: matchIdSchema,
+  settings: z.object({
+    difficulty: z.enum(['normal', 'hard', 'beginner', 'intermediate', 'advanced']),
+    durationMinutes: z.number().int().min(1).max(1440),
+    preparationSeconds: z.number().int().min(5).max(3600).optional(),
+    seed: z.string().min(1).max(128),
+  }).strict(),
+});
 
 const mode = process.env.SIEGE_MODE ?? 'development';
 const host = process.env.SIEGE_HOST || '127.0.0.1';
@@ -99,7 +113,7 @@ function handleRoomAction<T extends { roomId: string; credential: string; player
   membershipRequired: string,
   action: (data: T) => void
 ): void {
-  socket.on(event, (data: unknown) => {
+  socket.on(event, (data: unknown): void => {
     const payload = schema.safeParse(data);
     if (!payload.success) {
       socket.emit('error', { message: invalidPayload });
@@ -120,6 +134,33 @@ function handleRoomAction<T extends { roomId: string; credential: string; player
       action(payload.data);
     } catch (error) {
       emitError(socket, error);
+    }
+  });
+}
+
+function handleHistory<T extends { credential: string; roomId?: string }>(socket: Socket, event: string,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>, read: (playerId: string, data: T, database: Persistence) => void) {
+  socket.on(event, (data: unknown): void => {
+    const payload = schema.safeParse(data);
+    if (!payload.success) {
+      socket.emit('error', { message: 'Invalid match history request' });
+      return;
+    }
+    const session = sessionManager.validateSession(payload.data.credential);
+    if (!session) {
+      socket.emit('error', { message: 'Invalid or expired session' });
+      return;
+    }
+    const { roomId } = payload.data;
+    if (!storage || (privateAccess && (!roomId || !privateAccess.roomGranted(session.playerId, roomId)))) {
+      socket.emit('error', { message: 'Match history is unavailable' });
+      return;
+    }
+    try {
+      read(session.playerId, payload.data, storage);
+    } catch (error) {
+      console.error('Cannot read Network Siege match history: ' + (error as Error).message);
+      socket.emit('error', { message: 'Match history is unavailable' });
     }
   });
 }
@@ -168,13 +209,17 @@ io.on('connection', (socket) => {
     'Invalid room leave payload', 'Authentication required to leave room',
     ({ roomId }) => matchManager.leaveRoom(socket, roomId));
 
-  handleRoomAction(socket, 'start-match', roomRequest,
+  handleRoomAction(socket, 'start-match', matchRequest,
     'Invalid start match payload', 'Authentication required to start match',
-    ({ roomId }) => matchManager.startMatch(socket, roomId));
+    ({ roomId, matchId }) => matchManager.startMatch(socket, roomId, matchId));
+
+  handleRoomAction(socket, 'prepare-rematch', rematchRequest,
+    'Invalid rematch payload', 'Authentication required to set up a rematch',
+    ({ roomId, matchId, settings }) => matchManager.prepareRematch(socket, roomId, matchId, settings));
 
   handleRoomAction(socket, 'set-ready', readyRequest,
     'Invalid set ready payload', 'Authentication required to set ready status',
-    ({ roomId, playerId, isReady }) => matchManager.setPlayerReady(socket, roomId, playerId, isReady));
+    ({ roomId, playerId, isReady, matchId }) => matchManager.setPlayerReady(socket, roomId, playerId, isReady, matchId));
 
   handleRoomAction(socket, 'get-room-info', roomRequest,
     'Invalid room info payload', 'Authentication required to get room info',
@@ -182,11 +227,21 @@ io.on('connection', (socket) => {
 
   handleRoomAction(socket, 'set-player-role', roleRequest,
     'Invalid set player role payload', 'Authentication required to set player role',
-    ({ roomId, playerId, role }) => matchManager.setPlayerRole(socket, roomId, playerId, role));
+    ({ roomId, playerId, role, matchId }) => matchManager.setPlayerRole(socket, roomId, playerId, role, matchId));
 
   handleRoomAction(socket, 'simulation-action', SimulationActionSchema,
     'Invalid simulation action payload', 'Authentication required for simulation action',
-    ({ roomId, action }) => matchManager.simulationAction(socket, roomId, action));
+    ({ roomId, action, matchId }) => matchManager.simulationAction(socket, roomId, action, matchId));
+
+  handleHistory(socket, 'list-match-history', historyRequest.extend({ cursor: historyCursor.optional() }),
+    (playerId, { roomId, cursor }, database) =>
+      socket.emit('match-history', database.listHistory(playerId, roomId, cursor)));
+  handleHistory(socket, 'get-historical-match', historyRequest.extend({ roomId: roomIdSchema, matchId: matchIdSchema }),
+    (playerId, { matchId, roomId }, database) => {
+      const match = database.readHistory(playerId, matchId, roomId);
+      if (match) socket.emit('historical-match', match);
+      else socket.emit('error', { message: 'Historical match is unavailable' });
+    });
 });
 
 if (serving) {

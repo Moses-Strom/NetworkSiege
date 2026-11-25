@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import type {
-  MatchConfig, Role, RoomSnapshot, SimulationAction, SimulationReply, SimulationRequest, SimulationSnapshot, TerminalResult,
+  HistoricalMatch, MatchConfig, MatchHistoryPage, RematchSettings, Role, RoomSnapshot,
+  SimulationAction, SimulationReply, SimulationRequest, SimulationSnapshot, TerminalResult,
 } from '../../shared/src/types';
 
 declare const process: {
@@ -11,7 +12,7 @@ declare const process: {
 type PrivateGrant = { roomId: string; host: boolean };
 type GuestSession = { playerId: string; credential: string };
 type Connection = 'connecting' | 'restoring' | 'online' | 'offline';
-type RoomRequest = { roomId: string; credential: string };
+type RoomRequest = { roomId: string; credential: string; matchId?: string };
 type PlayerRequest = RoomRequest & { playerId: string };
 type JoinDetails = { roomId: string; playerName?: string };
 
@@ -25,6 +26,8 @@ interface ServerEvents {
   'session-replaced': (result: { roomId: string }) => void;
   'simulation-snapshot': (snapshot: SimulationSnapshot) => void;
   'simulation-reply': (reply: SimulationReply) => void;
+  'match-history': (page: MatchHistoryPage) => void;
+  'historical-match': (match: HistoricalMatch) => void;
   error: (result: { message: string }) => void;
 }
 
@@ -35,9 +38,12 @@ interface ClientEvents {
   'join-room': (request: RoomRequest & JoinDetails) => void;
   'leave-room': (request: RoomRequest) => void;
   'start-match': (request: RoomRequest) => void;
+  'prepare-rematch': (request: RoomRequest & { matchId: string; settings: RematchSettings }) => void;
   'set-player-role': (request: PlayerRequest & { role: Role }) => void;
   'set-ready': (request: PlayerRequest & { isReady: boolean }) => void;
   'simulation-action': (request: SimulationRequest) => void;
+  'list-match-history': (request: { credential: string; roomId?: string; cursor?: string }) => void;
+  'get-historical-match': (request: RoomRequest & { matchId: string }) => void;
 }
 
 export type TerminalEntry = { command: string; result: TerminalResult };
@@ -47,13 +53,18 @@ type Pending =
   | ({ kind: 'create' } & JoinDetails)
   | { kind: 'join' | 'leave'; roomId: string }
   | { kind: 'update'; matches: (snapshot: RoomSnapshot) => boolean }
-  | { kind: 'simulation'; roomId: string; action: SimulationAction };
+  | { kind: 'simulation'; roomId: string; matchId?: string; action: SimulationAction }
+  | { kind: 'history-list' }
+  | { kind: 'history-detail'; roomId: string; matchId: string };
 
 interface LobbyActions {
   createRoom: (roomId: string, name: string, config: MatchConfig) => void;
   joinRoom: (roomId: string, name: string) => void;
   leaveRoom: () => void;
   startMatch: () => void;
+  prepareRematch: (settings: RematchSettings) => void;
+  listHistory: (roomId?: string, cursor?: string) => void;
+  readHistory: (roomId: string, matchId: string) => void;
   setRole: (role: Role) => void;
   setReady: (isReady: boolean) => void;
   simulate: (action: SimulationAction) => void;
@@ -95,6 +106,8 @@ export function useLobby() {
   const [notice, setNotice] = useState('');
   const [inviteRequired, setInviteRequired] = useState(false);
   const [privateGrant, setPrivateGrant] = useState<PrivateGrant>();
+  const [historyPage, setHistoryPage] = useState<MatchHistoryPage>();
+  const [historicalMatch, setHistoricalMatch] = useState<HistoricalMatch>();
   const actions = useRef<LobbyActions | null>(null);
 
   useEffect(() => {
@@ -110,7 +123,7 @@ export function useLobby() {
     let online = false;
 
     function showRoom(room: RoomSnapshot | null) {
-      if (room?.roomId !== activeRoom?.roomId) {
+      if (room?.roomId !== activeRoom?.roomId || room?.matchId !== activeRoom?.matchId) {
         setSimulation(null);
         setTerminalHistory({});
       }
@@ -170,12 +183,17 @@ export function useLobby() {
 
     function roomRequest(): PlayerRequest | undefined {
       if (!session || !activeRoom || !canAct()) return;
-      return { roomId: activeRoom.roomId, playerId: session.playerId, credential: session.credential };
+      return { roomId: activeRoom.roomId, matchId: activeRoom.matchId, playerId: session.playerId, credential: session.credential };
     }
 
     function join(details: JoinDetails, credential: string) {
       begin({ kind: 'join', roomId: details.roomId });
       socket.emit('join-room', { ...details, credential });
+    }
+
+    function clearHistory() {
+      setHistoryPage(undefined);
+      setHistoricalMatch(undefined);
     }
 
     socket.on('private-access', setPrivateGrant);
@@ -201,6 +219,7 @@ export function useLobby() {
         storeSession(null);
         setPlayerId(null);
         setPrivateGrant(undefined);
+        clearHistory();
         showRoom(null);
         setInviteRequired(true);
         goOffline(hadSession
@@ -260,8 +279,12 @@ export function useLobby() {
       setSimulation(view);
     });
 
-    socket.on('simulation-reply', ({ roomId, result }) => {
-      if (pending?.kind !== 'simulation' || pending.roomId !== roomId) return;
+    socket.on('simulation-reply', ({ roomId, result, matchId }) => {
+      if (pending?.kind !== 'simulation' || pending.roomId !== roomId || pending.matchId !== matchId) return;
+      if (matchId !== activeRoom?.matchId) {
+        finish();
+        return;
+      }
       if (pending.action.kind === 'terminal' && result) {
         const { deviceId, command } = pending.action;
         setTerminalHistory((history) => ({
@@ -269,6 +292,19 @@ export function useLobby() {
           [deviceId]: [...(history[deviceId] ?? []), { command, result }].slice(-100),
         }));
       }
+      finish();
+    });
+
+    socket.on('match-history', (page) => {
+      if (pending?.kind !== 'history-list') return;
+      setHistoryPage(page);
+      finish();
+    });
+
+    socket.on('historical-match', (match) => {
+      if (pending?.kind !== 'history-detail' || pending.matchId !== match.summary.matchId ||
+          pending.roomId !== match.summary.roomId) return;
+      setHistoricalMatch(match);
       finish();
     });
 
@@ -287,6 +323,7 @@ export function useLobby() {
         session = null;
         storeSession(null);
         setPlayerId(null);
+        clearHistory();
         showRoom(null);
         setNotice('Your guest session expired or was rejected. A new guest identity will be created.');
         // MatchManager clears the previous player's socket membership on disconnect.
@@ -325,7 +362,27 @@ export function useLobby() {
         const request = roomRequest();
         if (!request) return;
         begin({ kind: 'update', matches: (room) => room.phase !== 'lobby' });
-        socket.emit('start-match', { roomId: request.roomId, credential: request.credential });
+        const { roomId, credential, matchId } = request;
+        socket.emit('start-match', { roomId, credential, matchId });
+      },
+      prepareRematch(settings) {
+        const request = roomRequest();
+        if (!request?.matchId || activeRoom?.phase !== 'ended') return;
+        const { roomId, credential, matchId } = request;
+        begin({ kind: 'update', matches: (room) => room.phase === 'lobby' && room.matchId !== matchId });
+        socket.emit('prepare-rematch', { roomId, credential, matchId, settings });
+      },
+      listHistory(roomId, cursor) {
+        if (!session || !canAct()) return;
+        setHistoricalMatch(undefined);
+        begin({ kind: 'history-list' });
+        socket.emit('list-match-history', { credential: session.credential, roomId, cursor });
+      },
+      readHistory(roomId, matchId) {
+        if (!session || !canAct()) return;
+        setHistoricalMatch(undefined);
+        begin({ kind: 'history-detail', roomId, matchId });
+        socket.emit('get-historical-match', { credential: session.credential, roomId, matchId });
       },
       setRole(role) {
         const request = roomRequest();
@@ -344,9 +401,9 @@ export function useLobby() {
       simulate(action) {
         const request = roomRequest();
         if (!request) return;
-        const { roomId, credential } = request;
-        begin({ kind: 'simulation', roomId, action });
-        socket.emit('simulation-action', { roomId, credential, action });
+        const { roomId, credential, matchId } = request;
+        begin({ kind: 'simulation', roomId, matchId, action });
+        socket.emit('simulation-action', { roomId, credential, matchId, action });
       },
       reconnect,
       redeem(value) {
@@ -367,10 +424,14 @@ export function useLobby() {
 
   return {
     connection, playerId, snapshot, simulation, terminalHistory, busy, error, notice, inviteRequired, privateGrant,
+    historyPage, historicalMatch,
     createRoom: (...args: Parameters<LobbyActions['createRoom']>) => actions.current?.createRoom(...args),
     joinRoom: (...args: Parameters<LobbyActions['joinRoom']>) => actions.current?.joinRoom(...args),
     leaveRoom: () => actions.current?.leaveRoom(),
     startMatch: () => actions.current?.startMatch(),
+    prepareRematch: (settings: RematchSettings) => actions.current?.prepareRematch(settings),
+    listHistory: (roomId?: string, cursor?: string) => actions.current?.listHistory(roomId, cursor),
+    readHistory: (roomId: string, matchId: string) => actions.current?.readHistory(roomId, matchId),
     setRole: (role: Role) => actions.current?.setRole(role),
     setReady: (isReady: boolean) => actions.current?.setReady(isReady),
     simulate: (action: SimulationAction) => actions.current?.simulate(action),

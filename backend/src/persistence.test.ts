@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Socket } from '../../frontend/node_modules/socket.io-client';
-import type { MatchConfig, Role, RoomSnapshot, SimulationReply, SimulationSnapshot } from '../../shared';
+import type { HistoricalMatch, MatchConfig, MatchHistoryPage, Role, RoomSnapshot, SimulationReply, SimulationSnapshot } from '../../shared';
 import { Persistence } from './persistence';
 import { SessionManager } from './sessionManager';
 
@@ -58,6 +58,10 @@ beforeEach(() => {
         fs.writeFileSync(process.env.TEST_CRASH_REDEMPTION, 'before commit');
         process.kill(process.pid, 'SIGKILL');
       }
+      if (this.sourceSQL.startsWith('INSERT INTO archive_members') && process.env.TEST_CRASH_ARCHIVE) {
+        fs.writeFileSync(process.env.TEST_CRASH_ARCHIVE, 'before archive commit');
+        process.kill(process.pid, 'SIGKILL');
+      }
       return result;
     };
   `);
@@ -78,7 +82,8 @@ function launch(overrides: NodeJS.ProcessEnv = {}) {
   ], {
     env: { ...process.env, SIEGE_HOST: '127.0.0.1', SIEGE_MODE: 'development',
       SIEGE_INVITES_FILE: undefined, SIEGE_PRIVATE_ORIGIN: undefined, PORT: '0', SIEGE_DB_PATH: database,
-      TEST_CLOCK: clock, TEST_FAIL_WRITE: failWrite, TEST_CRASH_REDEMPTION: undefined, ...overrides },
+      TEST_CLOCK: clock, TEST_FAIL_WRITE: failWrite, TEST_CRASH_REDEMPTION: undefined,
+      TEST_CRASH_ARCHIVE: undefined, ...overrides },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     timeout: 20000,
   });
@@ -356,6 +361,242 @@ it('recovers preparation, attack, scores and completed matches across process ki
     .toEqual([[epoch + 2000, 'Preparation started'], [epoch + 47000, 'Attack phase started'], [epoch + 62000, 'Match ended']]);
 }, 40000);
 
+function listHistory(player: Player, roomId?: string, cursor?: string) {
+  return call<MatchHistoryPage>(player.socket, 'list-match-history', { credential: player.credential, roomId, cursor },
+    'match-history');
+}
+
+function historicalMatch(player: Player, roomId: string, matchId: string) {
+  return call<HistoricalMatch>(player.socket, 'get-historical-match', { ...request(player, roomId), matchId },
+    'historical-match');
+}
+
+it('archives three same-room rounds with isolated, immutable debriefs and a starting roster', async () => {
+  let url = await start();
+  let red = await authenticate(url);
+  let blue = await authenticate(url);
+  const retired = await authenticate(url);
+  const outsider = await authenticate(url);
+  const roomId = 'rounds';
+  await room(red, blue, roomId, { ...config, maxBluePlayers: 2 }, retired);
+  const note = { kind: 'note', requestId: 'a'.repeat(32), text: 'Private first-round note' };
+  await call(blue.socket, 'simulation-action', { ...request(blue, roomId), action: note }, 'simulation-reply');
+  await terminal(blue, roomId, 'web-01', 'sudo systemctl stop nginx');
+  await call(retired.socket, 'leave-room', request(retired, roomId), 'room-left');
+  time(60_000);
+  const finished = await readView(red, roomId);
+  expect(finished.phase).toBe('ended');
+  expect(finished.requiredServices).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'web-01/nginx', available: false, uptimePercent: 0 }),
+  ]));
+  const first = (await listHistory(red)).entries[0];
+  const saved = await historicalMatch(blue, roomId, first.matchId);
+  expect(saved).toMatchObject({ summary: { score: finished.score }, scoringVersion: 'competition-v2', rosterSource: 'start',
+    view: { teamNotes: [expect.objectContaining({ text: note.text, requestId: note.requestId })], scoreHistory: finished.scoreHistory,
+      availabilityHistory: finished.availabilityHistory } });
+  expect(saved.summary.participants.map(({ name }) => name)).toContain('Blue Teammate');
+  expect((await historicalMatch(retired, roomId, first.matchId)).view.teamNotes).toEqual(saved.view.teamNotes);
+  expect((await historicalMatch(red, roomId, first.matchId)).view.teamNotes).toEqual([]);
+  expect((await listHistory(outsider)).entries).toEqual([]);
+  for (const [player, requestedRoom] of [[outsider, roomId], [red, 'other-room']] as const) {
+    await expect(call(player.socket, 'get-historical-match',
+      { ...request(player, requestedRoom), matchId: first.matchId }, 'error')).resolves.toEqual({
+      message: 'Historical match is unavailable',
+    });
+  }
+
+  let previous = first.matchId;
+  for (let round = 2; round <= 3; round++) {
+    const settings = { durationMinutes: 1, preparationSeconds: 5, seed: 'rematch-' + round, difficulty: 'advanced' };
+    const prepare = { ...request(red, roomId), matchId: previous, settings };
+    await expect(call(blue.socket, 'prepare-rematch', { ...prepare, credential: blue.credential }, 'error'))
+      .resolves.toMatchObject({ message: expect.stringContaining('owner') });
+    await expect(call(red.socket, 'prepare-rematch', { ...prepare, settings: { ...settings, preparationSeconds: 60 } }, 'error'))
+      .resolves.toMatchObject({ message: expect.stringContaining('Preparation') });
+    const lobby = await call<RoomSnapshot>(red.socket, 'prepare-rematch', prepare, 'room-snapshot');
+    expect(lobby).toMatchObject({ roomId, phase: 'lobby', settings: { difficulty: 'advanced' },
+      players: [expect.objectContaining({ role: 'red', isReady: false }),
+        expect.objectContaining({ role: 'blue', isReady: false })] });
+    expect(lobby.matchId).not.toBe(previous);
+    await expect(call(red.socket, 'prepare-rematch', prepare, 'error'))
+      .resolves.toMatchObject({ message: expect.stringContaining('completed round') });
+    if (round === 2) {
+      await kill();
+      url = await start();
+      const rejoin = async (player: Player) => {
+        const socket = await connected(url);
+        const restored = next<RoomSnapshot>(socket, 'room-snapshot');
+        await call(socket, 'reconnectPlayer', { credential: player.credential }, 'reconnect-success');
+        expect(await restored).toMatchObject({ phase: 'lobby', matchId: lobby.matchId });
+        return { ...player, socket };
+      };
+      red = await rejoin(red);
+      blue = await rejoin(blue);
+    }
+    for (const player of [red, blue]) await call(player.socket, 'set-ready', {
+      ...request(player, roomId), matchId: lobby.matchId, playerId: player.playerId, isReady: true,
+    }, 'room-snapshot');
+    await call(red.socket, 'start-match', { ...request(red, roomId), matchId: lobby.matchId }, 'room-snapshot');
+    for (const matchId of [undefined, previous]) {
+      await expect(call(blue.socket, 'simulation-action', { ...request(blue, roomId), matchId, action: note }, 'error'))
+        .resolves.toMatchObject({ message: 'This request belongs to a different match' });
+    }
+    expect(await readView(blue, roomId)).toMatchObject({
+      phase: 'preparation', matchEndsAt: epoch + 60_000 * round, teamNotes: [], scoreHistory: [],
+      requiredServices: expect.arrayContaining([
+        expect.objectContaining({ id: 'web-01/nginx', observedMs: 0, available: true }),
+      ]),
+    });
+    expect((await readView(red, roomId)).objectives?.every(({ outcome }) => outcome === 'available')).toBe(true);
+    time(round * 60_000);
+    expect((await readView(red, roomId)).phase).toBe('ended');
+    previous = lobby.matchId!;
+  }
+  const ids = (await listHistory(red)).entries.map(({ matchId }) => matchId);
+  expect(ids).toHaveLength(3);
+  expect(new Set(ids).size).toBe(3);
+  expect(await historicalMatch(blue, roomId, first.matchId)).toEqual(saved);
+  const ownership = next<RoomSnapshot>(blue.socket, 'room-snapshot');
+  await call(red.socket, 'leave-room', request(red, roomId), 'room-left');
+  expect(await ownership).toMatchObject({ ownerPlayerId: blue.playerId, phase: 'ended' });
+  await expect(call(blue.socket, 'prepare-rematch', { ...request(blue, roomId), matchId: previous,
+    settings: { durationMinutes: 1, difficulty: 'beginner', seed: 'transferred-owner' } }, 'room-snapshot'))
+    .resolves.toMatchObject({ ownerPlayerId: blue.playerId, phase: 'lobby' });
+  await call(blue.socket, 'leave-room', request(blue, roomId), 'room-left');
+  await kill();
+  url = await start();
+  blue = { ...blue, socket: await connected(url) };
+  await expect(call(blue.socket, 'reconnectPlayer', { credential: blue.credential }, 'error'))
+    .resolves.toMatchObject({ message: 'Player was not found in any active match' });
+  expect((await listHistory(blue)).entries.map(({ matchId }) => matchId)).toEqual(ids);
+  expect(await historicalMatch(blue, roomId, first.matchId)).toEqual(saved);
+  time(24 * 60 * 60 * 1000);
+  await expect(call(blue.socket, 'get-historical-match', { ...request(blue, roomId), matchId: first.matchId }, 'error'))
+    .resolves.toMatchObject({ message: 'Invalid or expired session' });
+}, 35000);
+
+it('reports the event retention gap and paginates matches that finished at the same time', async () => {
+  let url = await start();
+  const red = await authenticate(url);
+  const blue = await authenticate(url);
+  const roomId = 'retained-events';
+  const durationMinutes = 1100;
+  await room(red, blue, roomId, { ...config, durationMinutes });
+  time(durationMinutes * 60_000);
+  expect((await readView(red, roomId)).phase).toBe('ended');
+  const entry = (await listHistory(red)).entries[0];
+  const archive = await historicalMatch(red, roomId, entry.matchId);
+  expect(archive.view.events).toHaveLength(200);
+  expect(archive.omittedEvents).toBeGreaterThan(0);
+  expect(archive.view.events[0].id).toBe(archive.omittedEvents + 1);
+  await kill();
+
+  // Populate equal-date archives directly to exercise tie-breaking without 20 simulated rounds.
+  const db = new DatabaseSync(database);
+  const original = db.prepare('SELECT snapshot FROM match_archives WHERE match_id = ?').get(entry.matchId);
+  const insert = db.prepare('INSERT INTO match_archives VALUES (?, ?, ?, ?, ?)');
+  const member = db.prepare('INSERT INTO archive_members VALUES (?, ?, ?)');
+  for (let index = 0; index < 20; index++) {
+    const matchId = randomUUID();
+    const json = JSON.stringify({ ...JSON.parse(String(original?.snapshot)), matchId });
+    insert.run(matchId, roomId, entry.completedAt, json, digest(JSON.stringify([matchId, roomId, json])));
+    for (const player of [red, blue]) member.run(matchId, player.playerId, entry.completedAt);
+  }
+  db.close();
+  url = await start();
+  const player = { ...red, socket: await connected(url) };
+  const first = await listHistory(player, roomId);
+  expect(first.entries).toHaveLength(20);
+  expect(first.nextCursor).toBeDefined();
+  const last = await listHistory(player, roomId, first.nextCursor);
+  expect(last.entries).toHaveLength(1);
+  expect(last.nextCursor).toBeUndefined();
+  const ids = [...first.entries, ...last.entries].map(({ matchId }) => matchId);
+  expect(new Set(ids).size).toBe(21);
+  expect(ids).toEqual([...ids].sort().reverse());
+}, 25000);
+
+it('migrates retained Alpha 0.4A and 0.4B rooms and detects archive corruption', async () => {
+  let url = await start();
+  const a = await authenticate(url);
+  const b = await authenticate(url);
+  const c = await authenticate(url);
+  const d = await authenticate(url);
+  await room(a, b, 'alpha-a');
+  await room(c, d, 'alpha-b');
+  const note = { kind: 'note', requestId: 'c'.repeat(32), text: 'Retained Alpha B note' };
+  await call(d.socket, 'simulation-action', { ...request(d, 'alpha-b'), action: note }, 'simulation-reply');
+  time(60_000);
+  expect((await readView(a, 'alpha-a')).phase).toBe('ended');
+  const before = await readView(d, 'alpha-b');
+  await kill();
+
+  const db = new DatabaseSync(database);
+  db.exec('DROP TABLE archive_members; DROP TABLE match_archives; PRAGMA user_version = 1');
+  for (const { room_id: id, owner_id: owner, snapshot } of db.prepare('SELECT * FROM rooms').all()) {
+    const state = JSON.parse(String(snapshot));
+    state.version = 1;
+    delete state.round;
+    if (id === 'alpha-a') {
+      state.simulation.version = 1;
+      delete state.simulation.competition;
+    }
+    const json = JSON.stringify(state);
+    db.prepare('UPDATE rooms SET snapshot = ?, checksum = ? WHERE room_id = ?')
+      .run(json, digest(JSON.stringify([id, owner, json])), id);
+  }
+  db.close();
+  url = await start();
+  const oldA = { ...a, socket: await connected(url) };
+  const oldB = { ...d, socket: await connected(url) };
+  const legacy = (await listHistory(oldA)).entries[0];
+  const updated = (await listHistory(oldB)).entries[0];
+  expect(await historicalMatch(oldA, 'alpha-a', legacy.matchId)).toMatchObject({
+    scoringVersion: 'legacy-v1', rosterSource: 'legacy-room', view: { score: { red: 0, blue: 60 } },
+  });
+  expect(await historicalMatch(oldB, 'alpha-b', updated.matchId)).toMatchObject({
+    scoringVersion: 'competition-v2', rosterSource: 'legacy-room',
+    view: { score: before.score, teamNotes: before.teamNotes, events: before.events, scoreHistory: before.scoreHistory },
+  });
+  await kill();
+  const migrated = new DatabaseSync(database);
+  expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(2);
+  migrated.prepare("UPDATE match_archives SET snapshot = '{}' WHERE match_id = ?").run(legacy.matchId);
+  migrated.close();
+  expect(await launch().ended).toMatchObject({ code: 1, stdout: '',
+    errors: expect.stringContaining(`Invalid match archive ${legacy.matchId}: checksum mismatch`) });
+}, 25000);
+
+it('rolls back a killed archive transaction and completes exactly once on restart', async () => {
+  const marker = path.join(directory, 'archive-interrupted');
+  let url = await start({ TEST_CRASH_ARCHIVE: marker });
+  const red = await authenticate(url);
+  const blue = await authenticate(url);
+  const roomId = 'interrupted';
+  await room(red, blue, roomId);
+  const snapshot = await call<RoomSnapshot>(red.socket, 'get-room-info', request(red, roomId), 'room-snapshot');
+  const published: string[] = [];
+  red.socket.on('room-snapshot', ({ phase }) => published.push(phase));
+  time(60_000);
+  red.socket.emit('get-room-info', request(red, roomId));
+  await running!.ended;
+  expect(readFileSync(marker, 'utf8')).toBe('before archive commit');
+  expect(published).not.toContain('ended');
+  await kill();
+  const db = new DatabaseSync(database);
+  expect(db.prepare('SELECT COUNT(*) AS count FROM match_archives').get()?.count).toBe(0);
+  expect(db.prepare('SELECT COUNT(*) AS count FROM archive_members').get()?.count).toBe(0);
+  db.close();
+  url = await start();
+  const recovered = await restore(url, red, 'red');
+  expect(recovered.snapshot).toMatchObject({ phase: 'ended', matchId: snapshot.matchId });
+  const first = await listHistory(recovered.player);
+  expect(first.entries).toEqual([expect.objectContaining({ matchId: snapshot.matchId, score: { red: 0, blue: 60 } })]);
+  await kill();
+  url = await start();
+  expect(await listHistory({ ...red, socket: await connected(url) })).toEqual(first);
+}, 25000);
+
 it('restores revocation, preserves rotated identity, and rejects expiration at the original deadline', async () => {
   let url = await start();
   const revoked = await authenticate(url);
@@ -432,6 +673,18 @@ it('rolls back an interrupted redemption, honors legacy markers, and latches pri
   const player = await authenticate(url, playerInvite);
   const outside = await authenticate(url, outsideInvite);
   await room(host, player, 'private-room');
+  time(60_000);
+  expect((await readView(host, 'private-room')).phase).toBe('ended');
+  const privateMatch = (await listHistory(player, 'private-room')).entries[0];
+  expect(privateMatch.roomId).toBe('private-room');
+  expect((await listHistory(outside, 'outside')).entries).toEqual([]);
+  await expect(call(outside.socket, 'get-historical-match',
+    { ...request(outside, 'private-room'), matchId: privateMatch.matchId }, 'error'))
+    .resolves.toMatchObject({ message: 'Access denied for this room or session' });
+  const interruptedRead = next<{ message: string }>(player.socket, 'error');
+  writeFileSync(file + '.' + digest(playerInvite) + '.revoked', '');
+  player.socket.emit('get-historical-match', { ...request(player, 'private-room'), matchId: privateMatch.matchId });
+  expect(await interruptedRead).toMatchObject({ message: 'Invalid or expired session' });
   await kill();
   expect(readFileSync(database).includes(Buffer.from(host.credential))).toBe(false);
   expect(readFileSync(database).includes(Buffer.from(hostInvite))).toBe(false);
@@ -443,6 +696,7 @@ it('rolls back an interrupted redemption, honors legacy markers, and latches pri
   url = await start(env);
   await denied(url, { credential: player.credential });
   const restored = await restore(url, host, 'red');
+  expect((await historicalMatch(restored.player, 'private-room', privateMatch.matchId)).summary).toEqual(privateMatch);
   expect(restored.snapshot.players.find(({ id }) => id === player.playerId)?.connected).toBe(false);
   const scoped = await connected(url, { credential: outside.credential });
   await expect(call(scoped, 'join-room', { roomId: 'private-room', credential: outside.credential }, 'error'))
@@ -504,7 +758,7 @@ it('fails startup for an incompatible schema, corruption, incomplete snapshots, 
   };
   change('PRAGMA user_version = 999');
   await expectFailure('Incompatible database schema');
-  change('PRAGMA user_version = 1');
+  change('PRAGMA user_version = 2');
   await expectFailure('Database deployment settings differ', { SIEGE_MODE: 'lan' });
   await expectFailure('Cannot open Network Siege database', { SIEGE_DB_PATH: path.join(database, 'unavailable.sqlite') });
   const garbage = path.join(directory, 'garbage.sqlite');

@@ -1,4 +1,4 @@
-import { KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import type { SimulationAction, SimulationSnapshot } from '../../../shared/src/types';
 import type { TerminalEntry, useLobby } from '../useLobby';
 import './GameWorkspace.css';
@@ -30,11 +30,12 @@ function useElapsed(serverNow: number, active: boolean) {
 function Topology({ view, selected, select }: {
   view: SimulationSnapshot; selected: string; select: (id: string) => void;
 }) {
+  const heading = useId();
   const segmentName = (id: string) => view.segments.find((segment) => segment.id === id)?.name ?? id;
   const links = view.links.filter(({ from, to }) => from === selected || to === selected);
   return (
-    <section className="panel topology" aria-labelledby="topology-heading">
-      <h2 id="topology-heading">Network topology</h2>
+    <section className="panel topology" aria-labelledby={heading}>
+      <h2 id={heading}>Network topology</h2>
       <div className="segments">
         {view.segments.map((segment) => {
           const hosts = view.devices.filter(({ interfaces }) => interfaces.some((iface) => iface.segment === segment.id));
@@ -167,11 +168,12 @@ function Terminal({ host, entries, available, busy, visible, run }: {
 }
 
 function DeviceConsole({ host }: { host: SimulationSnapshot['devices'][number] }) {
+  const heading = useId();
   const { services } = host;
   return (
-    <section className="panel device-console" aria-labelledby="device-heading">
+    <section className="panel device-console" aria-labelledby={heading}>
       <div className="device-heading">
-        <div><h2 id="device-heading">{host.name}</h2>{host.os && <p className="hint">{host.os}</p>}</div>
+        <div><h2 id={heading}>{host.name}</h2>{host.os && <p className="hint">{host.os}</p>}</div>
         <span className="health" data-healthy={host.status === 'operational'}>{host.status}</span>
       </div>
       <dl className="interfaces">
@@ -195,9 +197,10 @@ function DeviceConsole({ host }: { host: SimulationSnapshot['devices'][number] }
 }
 
 function Availability({ view }: { view: SimulationSnapshot }) {
+  const heading = useId();
   return (
-    <section className="panel" aria-labelledby="availability-heading">
-      <h2 id="availability-heading">Required services</h2>
+    <section className="panel" aria-labelledby={heading}>
+      <h2 id={heading}>Required services</h2>
       <ul className="service-summary">
         {view.requiredServices.map(({ id, name, available, uptimePercent, observedMs }) => (
           <li key={id}><span>{name}</span><span className="health" data-healthy={available}>{available ? 'Available' : 'Unavailable'}</span>
@@ -209,6 +212,7 @@ function Availability({ view }: { view: SimulationSnapshot }) {
 }
 
 function Timeline({ view }: { view: SimulationSnapshot }) {
+  const heading = useId();
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [scoringOnly, setScoringOnly] = useState(false);
@@ -229,8 +233,8 @@ function Timeline({ view }: { view: SimulationSnapshot }) {
     [deviceId, unit, message, severity].join(' ').toLowerCase().includes(query.toLowerCase()));
   const feeds = view.devices.filter(({ forwarding }) => forwarding !== undefined);
   return (
-    <section className="panel monitoring" aria-labelledby="monitoring-heading">
-      <div className="monitoring-header"><h2 id="monitoring-heading">{title}</h2>
+    <section className="panel monitoring" aria-labelledby={heading}>
+      <div className="monitoring-header"><h2 id={heading}>{title}</h2>
         {(view.role === 'blue' || view.phase === 'ended') &&
           <label className="event-filter">Activity type<select value={filter} onChange={(event) => setFilter(event.target.value)}>
             <option value="all">All activity</option><option value="incident">{view.operational ? 'Security alerts' : 'Incidents'}</option>
@@ -292,20 +296,21 @@ const scoreCategories = {
   prevention: 'Prevention', remediation: 'Remediation',
 };
 
-function Scoring({ view }: { view: SimulationSnapshot }) {
+function Scoring({ view, historical }: { view: SimulationSnapshot; historical: boolean }) {
+  const heading = useId();
   const [category, setCategory] = useState('all');
   const [team, setTeam] = useState('all');
   const entries = view.scoreHistory ?? [];
   const categories = Object.entries(scoreCategories).filter(([value]) => entries.some((entry) => entry.category === value));
   const filtered = entries.filter((entry) => (category === 'all' || category === entry.category) &&
     (team === 'all' || team === entry.team));
-  return <section className="panel" aria-labelledby="scoring-heading">
-    <h2 id="scoring-heading">Score history</h2>
-    {(view.role === 'blue' || view.debrief) && <p className="hint">
+  return <section className="panel" aria-labelledby={heading}>
+    <h2 id={heading}>Score history</h2>
+    {!historical && (view.role === 'blue' || view.debrief) && <p className="hint">
       Availability is worth up to 60 points based on cumulative reachability during Attack. Blue-caused downtime can subtract up to 15 points.
       Verified prevention and recovery awards are disclosed at match end.
     </p>}
-    {(view.role === 'red' || view.debrief) && <p className="hint">Each completed objective earns 30 points once.</p>}
+    {!historical && (view.role === 'red' || view.debrief) && <p className="hint">Each completed objective earns 30 points once.</p>}
     <div className="score-filters">
       <label>Category<select value={category} onChange={(event) => setCategory(event.target.value)}>
         <option value="all">All categories</option>
@@ -356,6 +361,7 @@ function HistoryChart({ title, unit, data, minimum, maximum, startAt, endAt }: {
 }
 
 function DebriefCharts({ view }: { view: SimulationSnapshot }) {
+  const heading = useId();
   const [service, setService] = useState(0);
   const samples = view.availabilityHistory ?? [];
   const first = samples[0];
@@ -373,8 +379,8 @@ function DebriefCharts({ view }: { view: SimulationSnapshot }) {
   const progression = Array.from(scoreAt.entries());
   const minimum = Math.min(0, ...progression.map(([, point]) => point.blue));
   const maximum = Math.max(60, ...progression.map(([, point]) => Math.max(point.blue, point.red)));
-  return <section className="panel" aria-labelledby="match-charts-heading">
-    <h2 id="match-charts-heading">Match progression</h2>
+  return <section className="panel" aria-labelledby={heading}>
+    <h2 id={heading}>Match progression</h2>
     <label className="chart-service">Required service<select value={service} onChange={(event) => setService(Number(event.target.value))}>
       {view.requiredServices.map(({ id, name }, index) => <option key={id} value={index}>{name}</option>)}
     </select></label>
@@ -391,6 +397,7 @@ function DebriefCharts({ view }: { view: SimulationSnapshot }) {
 function TeamNotes({ view, lobby, available }: {
   view: SimulationSnapshot; lobby: ReturnType<typeof useLobby>; available: boolean;
 }) {
+  const heading = useId();
   const [text, setText] = useState('');
   const [deviceId, setDeviceId] = useState('');
   const [submitted, setSubmitted] = useState<Extract<SimulationAction, { kind: 'note' }>>();
@@ -401,8 +408,8 @@ function TeamNotes({ view, lobby, available }: {
       setSubmitted(undefined);
     }
   }, [submitted, notes, lobby.playerId]);
-  return <section className="panel" aria-labelledby="team-notes-heading">
-    <h2 id="team-notes-heading">Team notes</h2>
+  return <section className="panel" aria-labelledby={heading}>
+    <h2 id={heading}>Team notes</h2>
     <p className="hint">Shared with {roleNames[view.role]} in this match.</p>
     {view.phase !== 'ended' && <form className="team-note-form" onSubmit={(event) => {
       event.preventDefault();
@@ -439,10 +446,11 @@ function Objectives({ view, elapsed, busy, available, act }: {
   view: SimulationSnapshot; elapsed: number; busy: boolean; available: boolean;
   act: ReturnType<typeof useLobby>['simulate'];
 }) {
+  const heading = useId();
   const ended = view.phase === 'ended';
   return (
-    <section className="panel" aria-labelledby="objectives-heading">
-      <h2 id="objectives-heading">{ended ? 'Objective outcomes' : 'Exercise objectives'}</h2>
+    <section className="panel" aria-labelledby={heading}>
+      <h2 id={heading}>{ended ? 'Objective outcomes' : 'Exercise objectives'}</h2>
       {view.objectiveNotice && <p className="message" role="status">{view.objectiveNotice}</p>}
       {view.phase === 'preparation' && <p className="hint">{view.operational ? 'Virtual remote access opens in Attack.' : 'Exercise events unlock in Attack.'}</p>}
       <ul className="objectives">
@@ -464,8 +472,9 @@ function Objectives({ view, elapsed, busy, available, act }: {
   );
 }
 
-export function GameWorkspace({ view, lobby, connected }: {
+export function GameWorkspace({ view, lobby, connected, historical = false }: {
   view: SimulationSnapshot; lobby: ReturnType<typeof useLobby>; connected: boolean;
+  historical?: boolean;
 }) {
   const [selected, setSelected] = useState(view.devices[0]?.id);
   const [section, setSection] = useState('Overview');
@@ -485,7 +494,7 @@ export function GameWorkspace({ view, lobby, connected }: {
           <h1>{debrief ? 'Match debrief' : view.scenario}</h1>
           <p>{debrief ? view.scenario + ' · ' : ''}{roleNames[view.role]} · Room <code>{view.roomId}</code></p>
         </div>
-        <button className="secondary" disabled={!available || lobby.busy} onClick={lobby.leaveRoom}>Leave room</button>
+        {!historical && <button className="secondary" disabled={!available || lobby.busy} onClick={lobby.leaveRoom}>Leave room</button>}
       </div>
       <div className="match-strip panel">
         <div><span>Phase</span><strong>{phaseNames[view.phase]}</strong></div>
@@ -511,7 +520,7 @@ export function GameWorkspace({ view, lobby, connected }: {
             onClick={() => setSection(label)}>{label}</button>
         ))}
       </nav>
-      {section === 'Scoring' && view.scoreHistory && <Scoring view={view} />}
+      {section === 'Scoring' && view.scoreHistory && <Scoring view={view} historical={historical} />}
       {view.teamNotes && <div hidden={section !== 'Team notes'}><TeamNotes view={view} lobby={lobby} available={available} /></div>}
       {(!debrief && section === 'Overview') && (
         <div className="workspace-stack">

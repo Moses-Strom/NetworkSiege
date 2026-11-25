@@ -90,3 +90,38 @@ tbody tr:last-child > * { border-bottom: 0; }
   .connection { gap: 8px; }
 }
 .invitation { max-width: 440px; margin: 0 auto; }
+.rematch-settings {
+  margin-bottom: 1rem;
+}
+
+.rematch-settings summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.rematch-settings form {
+  margin-top: 1rem;
+}
+
+.archive-list {
+  display: grid;
+  gap: .75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.archive-entry {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .5rem 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+.archive-entry h2 {
+  margin: 0;
+}
+
+.archive-seed {
+  overflow-wrap: anywhere;
+}

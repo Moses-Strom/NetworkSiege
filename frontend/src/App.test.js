@@ -86,6 +86,48 @@ function enterExercise(receive, snapshot, view) {
   receive('simulation-snapshot', view);
 }
 
+test('opens historical results without leaving the room and prepares a round with a new identity', () => {
+  const { socket, receive } = mockSocket();
+  const matchId = 'afe863ad-0191-45fa-a60a-4289ce6a67db';
+  const nextId = 'd2f18c8a-bbae-481c-ace3-27475615c138';
+  const ended = { ...exercise, phase: 'ended', score: { blue: 60, red: 0 }, teamNotes: [],
+    debrief: { winner: 'blue', availabilityPoints: 60, recoveryPoints: 0, objectivePoints: 0 } };
+  enterExercise(receive, { ...blueRoom, matchId, phase: 'ended' }, ended);
+  fireEvent.click(screen.getByRole('button', { name: 'Match History' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('list-match-history', { credential: guest.credential });
+  const summary = { roomId: room.roomId, matchId, startedAt: stamp - 60000, completedAt: stamp,
+    scenario: ended.scenario, difficulty: 'normal',
+    participants: [{ name: 'Riley', role: 'blue' }], score: ended.score, winner: 'blue' };
+  receive('match-history', { entries: [summary], nextCursor: 'older' });
+  fireEvent.click(screen.getByRole('button', { name: 'Open debrief' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('get-historical-match', { roomId: room.roomId, matchId,
+    credential: guest.credential });
+  receive('historical-match', { summary, settings: { seed: 'first' }, omittedEvents: 12, view: ended,
+    scoringVersion: 'competition-v2', rosterSource: 'start' });
+  expect(screen.getByText(/12 earlier events/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Leave room' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Back to history' }));
+  receive('match-history', { entries: [summary], nextCursor: 'older' });
+  fireEvent.click(screen.getByRole('button', { name: 'Older matches' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('list-match-history', { credential: guest.credential, cursor: 'older' });
+  receive('match-history', { entries: [] });
+  fireEvent.click(screen.getByRole('button', { name: 'Return to room' }));
+  expect(screen.getByRole('heading', { name: 'Match debrief' })).toBeVisible();
+  const rematch = screen.getByText('Set up rematch').closest('details');
+  rematch.open = true;
+  fireEvent.change(within(rematch).getByLabelText('Scenario seed (optional)'), { target: { value: 'next' } });
+  fireEvent.click(within(rematch).getByRole('button', { name: 'Open rematch lobby' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('prepare-rematch', {
+    roomId: room.roomId, credential: guest.credential, matchId,
+    settings: expect.objectContaining({ seed: 'next' }),
+  });
+  receive('room-snapshot', { ...blueRoom, phase: 'lobby', matchId: nextId,
+    players: blueRoom.players.map((player) => ({ ...player, isReady: false })) });
+  expect(screen.queryByRole('heading', { name: 'Match debrief' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Mark ready' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('set-ready', expect.objectContaining({ matchId: nextId }));
+});
+
 test('posts a device note through the simulation and clears the draft after authoritative delivery', () => {
   const { socket, receive } = mockSocket();
   const view = { ...exercise, teamNotes: [] };
