@@ -116,9 +116,9 @@ function Terminal({ host, entries, available, busy, visible, run }: {
       const prefix = command.replace(/^\s+/, '');
       const options = prefix.startsWith('cd ') || prefix.startsWith('cat ')
         ? ['/etc', '/tmp', '/var/log', '/etc/passwd', '/etc/ssh/sshd_config'].map((path) => prefix.split(' ')[0] + ' ' + path)
-        : ['cat', 'cd', 'chmod', 'chown', 'clear', 'curl', 'dig', 'edit', 'exit', 'find', 'grep', 'groups',
+        : ['cat', 'cd', 'chgrp', 'chmod', 'chown', 'clear', 'curl', 'dig', 'edit', 'exit', 'find', 'grep', 'groups',
           'help', 'hostname', 'id', 'journalctl', 'ls', 'nmap', 'passwd', 'ping', 'portalctl', 'pwd', 'recovery', 'ssh',
-          'sshd', 'sshctl', 'stat', 'sudo', 'systemctl', 'ufw', 'usermod', 'whoami'];
+          'resolverctl', 'ss', 'sshd', 'sshctl', 'stat', 'sudo', 'systemctl', 'ufw', 'usermod', 'whoami'];
       const matches = options.filter((option) => option.startsWith(prefix));
       if (matches.length) {
         event.preventDefault();
@@ -214,6 +214,7 @@ function Timeline({ view }: { view: SimulationSnapshot }) {
   const title = view.phase === 'ended' ? 'Event timeline' : view.role === 'blue' ? 'Monitoring' : 'Match activity';
   const events = view.events.filter(({ kind, deviceId, unit, message, severity }) =>
     (filter === 'all' || filter === kind) && [deviceId, unit, message, severity].join(' ').toLowerCase().includes(query.toLowerCase()));
+  const feeds = view.devices.filter(({ forwarding }) => forwarding !== undefined);
   return (
     <section className="panel monitoring" aria-labelledby="monitoring-heading">
       <div className="monitoring-header"><h2 id="monitoring-heading">{title}</h2>
@@ -228,6 +229,9 @@ function Timeline({ view }: { view: SimulationSnapshot }) {
         <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>
       {view.monitoringOnline === false && <p className="hint">Central collection is offline. Previously collected events are shown.</p>}
+      {feeds.length > 0 && <ul className="forwarding-status" aria-label="Journal forwarders">
+        {feeds.map(({ id, name, forwarding }) => <li key={id}>{name} · {forwarding}</li>)}
+      </ul>}
       {view.debrief?.timelineTruncated && <p className="hint">Showing the most recent retained events.</p>}
       {!events.length && <p className="hint">No events match this view.</p>}
       <ol className="timeline" aria-label={title}>

@@ -1,35 +1,47 @@
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, statSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { Server, Socket } from 'socket.io';
 import { z } from 'zod';
 import { SessionManager } from './sessionManager';
+import { inviteHash as token, Persistence, privateRoomId, StoredGrant } from './persistence';
 
-const token = z.string().regex(/^[0-9a-f]{64}$/);
 const invitations = z.array(z.object({
   hash: token,
-  roomId: z.string().regex(/^[a-z0-9-]{1,64}$/),
+  roomId: privateRoomId,
   expiresAt: z.string().datetime(),
   host: z.boolean()
 }).strict()).min(1).max(1000);
 
 type Invite = z.infer<typeof invitations>[number];
-type Grant = Pick<Invite, 'roomId' | 'host'>;
 type Credential = ReturnType<SessionManager['createSession']>;
+
+export function readInvitations(file: string, origin: string) {
+  const parsed = new URL(origin);
+  if (parsed.origin !== origin || parsed.protocol !== 'https:') {
+    throw new Error('Private access requires an HTTPS origin without a path');
+  }
+  const records = invitations.parse(JSON.parse(readFileSync(file, 'utf8')));
+  if (new Set(records.map(({ hash }) => hash)).size !== records.length) throw new Error('Duplicate invitation hash');
+  return records;
+}
 
 export class PrivateAccess {
   readonly origin: string;
   private readonly invites: Map<string, Invite>;
-  private readonly grants = new Map<string, Grant & { hash: string }>();
+  private readonly grants: Map<string, StoredGrant>;
+  private readonly consumed: Set<string>;
 
-  constructor(private readonly file: string, origin: string, private readonly sessions: SessionManager) {
-    const parsed = new URL(origin);
-    if (parsed.origin !== origin || parsed.protocol !== 'https:') {
-      throw new Error('Private access requires an HTTPS origin without a path');
-    }
+  constructor(private readonly file: string, origin: string, records: Invite[],
+    private readonly sessions: SessionManager, storage?: Persistence) {
     this.origin = origin;
-    const records = invitations.parse(JSON.parse(readFileSync(file, 'utf8')));
-    if (new Set(records.map(({ hash }) => hash)).size !== records.length) throw new Error('Duplicate invitation hash');
     this.invites = new Map(records.map((invite) => [invite.hash, invite]));
+    this.grants = new Map(storage?.loadGrants());
+    this.consumed = new Set([...this.grants.values()].map(({ hash }) => hash));
+    if (storage) {
+      sessions.validateGrantRecords(this.grants);
+      for (const id of this.grants.keys()) this.approved(id);
+    }
   }
 
   install(io: Server) {
@@ -82,7 +94,19 @@ export class PrivateAccess {
 
   approved(playerId: string) {
     const grant = this.grants.get(playerId);
-    return !!grant && !this.revoked(grant.hash);
+    if (!grant) return false;
+    try {
+      if (!this.revoked(grant.hash)) return true;
+    } catch {
+      // Deny access while the revocation directory cannot be read.
+      return false;
+    }
+    this.sessions.revokePlayer(playerId);
+    return false;
+  }
+
+  roomGranted(playerId: string, roomId: string) {
+    return this.grants.get(playerId)?.roomId === roomId;
   }
 
   canCreateRoom(playerId: string, roomId: string) {
@@ -95,17 +119,36 @@ export class PrivateAccess {
     if (!input.success) return undefined;
     const hash = createHash('sha256').update(input.data).digest('hex');
     const invite = this.invites.get(hash);
-    if (!invite || this.revoked(hash) || Date.parse(invite.expiresAt) <= Date.now()) return undefined;
-    // An exclusive marker in the invitation directory makes redemption single-use across restarts.
-    try { closeSync(openSync(this.file + '.' + hash + '.used', 'wx', 0o600)); }
-    catch { return undefined; }
-    this.invites.delete(hash);
-    const credential = this.sessions.createSession();
-    this.grants.set(credential.playerId, { roomId: invite.roomId, host: invite.host, hash });
+    if (!invite || this.consumed.has(hash) || Date.parse(invite.expiresAt) <= Date.now()) return undefined;
+    try {
+      if (this.revoked(hash)) return undefined;
+      // Honor legacy markers. A crash after this point can burn an invite, but cannot issue it twice.
+      const marker = openSync(this.file + '.' + hash + '.used', 'wx', 0o600);
+      try { fsyncSync(marker); } finally { closeSync(marker); }
+      if (process.platform !== 'win32') {
+        const directory = openSync(dirname(this.file), 'r');
+        try { fsyncSync(directory); } finally { closeSync(directory); }
+      }
+      if (this.revoked(hash)) return undefined;
+    } catch { return undefined; }
+    const now = Date.now();
+    const grant = { roomId: invite.roomId, host: invite.host, hash, inviteExpiresAt: Date.parse(invite.expiresAt) };
+    if (grant.inviteExpiresAt <= now) return undefined;
+    const credential = this.sessions.createSession(grant, now);
+    this.consumed.add(hash);
+    this.grants.set(credential.playerId, grant);
     return credential;
   }
 
   private revoked(hash: string) {
-    return existsSync(this.file + '.' + hash + '.revoked');
+    try {
+      lstatSync(this.file + '.' + hash + '.revoked', { throwIfNoEntry: true });
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      // An inaccessible or removed manifest directory cannot establish absence.
+      statSync(dirname(this.file));
+      return false;
+    }
   }
 }

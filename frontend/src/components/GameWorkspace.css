@@ -50,6 +50,7 @@
 .monitoring-header { display: flex; justify-content: space-between; align-items: start; gap: 10px; }
 .event-filter { display: flex; align-items: center; gap: 7px; }
 .event-filter select { width: auto; max-width: 150px; margin: 0; min-height: 32px; padding: 3px 4px; }
+.forwarding-status { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 0; list-style: none; color: var(--muted); font-size: .8rem; }
 .timeline { max-height: 340px; overflow: auto; margin: 0; padding: 0; list-style: none; }
 .timeline li { border-left: 2px solid #c6d4e2; padding: 7px 10px; margin: 6px 0; font-size: .865rem; }
 .timeline li[data-severity="warning"] { border-color: #a96b34; }

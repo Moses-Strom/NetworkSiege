@@ -43,6 +43,12 @@ Open the [local lobby](http://127.0.0.1:3001) in two separate browser profiles. 
 
 For local development, run `npm --prefix backend run dev` and `npm --prefix frontend start` in separate terminals. The React development server connects to `http://127.0.0.1:3001` by default. Leave `REACT_APP_BACKEND_URL` unset for the production build so the browser uses the origin that served the frontend.
 
+## Alpha 0.4A · Durable match recovery
+
+The backend stores sessions, room grants, lobbies, and match state in SQLite. Open browser tabs automatically reconnect with the same valid credentials when the server returns. Players regain their assigned roles and virtual terminal context. The original clock keeps running during downtime, so a match may advance or finish before the players reconnect.
+
+The default database is `data/network-siege.sqlite` under the repository root. Set `SIEGE_DB_PATH` to use a different file. Use one backend process per database and a separate path for each deployment mode. Keep this file on a local disk in a directory writable only by the server account. See [persistence operations and recovery](docs/PERSISTENCE.md) for details on guarantees, backups, and startup diagnostics.
+
 ## Alpha 0.2 · Small Business Portal
 
 Blue starts with virtual consoles for the portal and security operations hosts. Red starts with a workstation, public hostname, and fictional identity cards. Successful probes add devices to that player's Network view. The dark workspace gives each role its authorized views. Spectators can watch the public service status during play and see the shared debrief when the match ends.
@@ -72,7 +78,14 @@ The match duration defaults to 30 minutes. Set Preparation explicitly in seconds
 - Blue earns 10 points if both modeled access routes are meaningfully attempted and remain verifiably closed through a three-second review window. The portal exercise continues on the same deadline. Restarts and routine configuration changes earn no direct points.
 - The debrief shows service uptime, objective outcomes, scores, and the retained timeline. Equal scores produce a tie.
 
-The direct local API accepts `ruleset: 'classic'` for the Alpha 0.1 exercise. Browser-created rooms and private testing use Alpha 0.2. Rooms, browser sessions, virtual systems, and events are in memory. See [verified tasks](TASKS.md) and the [developer scenario rules](docs/OPERATIONAL_SCENARIO.md).
+The direct local API accepts `ruleset: 'classic'` for the Alpha 0.1 exercise. Browser-created rooms and private testing use the operational rules. See [verified tasks](TASKS.md) and the [developer scenario rules](docs/OPERATIONAL_SCENARIO.md).
+
+### Alpha 0.3 operational changes
+
+- Choose Beginner, Intermediate, or Advanced when creating a room. Enter the same seed and difficulty to reproduce the starting exercise, or leave the seed blank to generate one. Intermediate is the default. Difficulty and seed affect monitoring coverage, virtual configuration, or segmentation. The lobby shares the selected difficulty.
+- Use `ss -lntu` to see active virtual listeners and `chgrp GROUP PATH` to update group ownership with the required permissions.
+- `sudo resolverctl set ADDRESS` changes the selected virtual host's resolver immediately. Read `/etc/resolv.conf` to check it. `dig HOSTNAME` uses UDP and `dig +tcp HOSTNAME` uses TCP. Rules such as `sudo ufw deny out 53/udp` can block one transport. A rule for port `53` applies to both. The internal DNS score measures the portal host's configured resolver over UDP.
+- The Blue Monitoring view lists the connection state of each known host's journal forwarder. On a host, inspect `/etc/journal-forwarding.conf`, stage a `Collector=ADDRESS` change with `sudo edit`, and apply it with `sudo systemctl reload journal-forwarding`. The active collector survives a failed validation. If a feed is stopped or unreachable, investigate its local journal.
 
 ## Windows trusted-LAN testing
 
@@ -82,10 +95,11 @@ Use this mode only on a trusted private network. Build the production frontend a
 $env:SIEGE_MODE = 'lan'
 $env:SIEGE_HOST = '192.168.1.25'
 $env:PORT = '3001'
+$env:SIEGE_DB_PATH = Join-Path (Get-Location) 'data/lan.sqlite'
 npm --prefix backend start
 ```
 
-From another device on the same LAN, open `http://192.168.1.25:3001` using the corresponding host address. If Windows Firewall blocks it, an administrator can add an inbound TCP rule for the selected port on the **Private** profile, scoped to known tester IP addresses or the trusted subnet. Remove the test rule afterward and clear `SIEGE_MODE` and `SIEGE_HOST` to return to loopback development. Keep the server off public interfaces and avoid router port forwarding. [Windows Firewall rule reference](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule?view=windowsdefender)
+From another device on the same LAN, open `http://192.168.1.25:3001` using the corresponding host address. If Windows Firewall blocks it, an administrator can add an inbound TCP rule for the selected port on the **Private** profile, scoped to known tester IP addresses or the trusted subnet. Remove the test rule afterward and clear `SIEGE_MODE`, `SIEGE_HOST`, and `SIEGE_DB_PATH` to return to the default loopback deployment. Keep the server off public interfaces and avoid router port forwarding. [Windows Firewall rule reference](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule?view=windowsdefender)
 
 LAN mode uses the local guest workflow over HTTP. Use the private HTTPS setup below for testing beyond a trusted LAN. Public deployment would need a separate security review, HTTPS, durable access controls, and abuse protection.
 
@@ -131,17 +145,16 @@ Use Tailscale Serve with the backend bound to `127.0.0.1` and `SIEGE_MODE=privat
    $env:SIEGE_HOST = '127.0.0.1'
    $env:PORT = '3001'
    $env:SIEGE_PRIVATE_ORIGIN = 'https://game-host.example.ts.net'
+   $env:SIEGE_DB_PATH = Join-Path $inviteDir 'private.sqlite'
    npm --prefix backend start
    ```
 
-4. Send the HTTPS address and each tester's individual invitation through an approved private channel. Use the password field in the site to redeem it. Keep raw tokens out of URLs, screenshots, logs, and source control. Remove the delivery copies after distribution. The server writes a `.used` marker alongside the manifest on redemption. Active browser credentials are valid for up to 24 hours and end on revocation or server restart.
+4. Send the HTTPS address and each tester's individual invitation through an approved private channel. Use the password field in the site to redeem it. Keep raw tokens out of URLs, screenshots, logs, and source control. Remove the delivery copies after distribution. The server writes a `.used` marker alongside the manifest on redemption. Issued credentials survive restarts and remain valid until revoked or until their original 24-hour expiration.
 5. To revoke a tester's app invitation or active session, create an empty file next to the manifest named `testers.json.<invitation-hash>.revoked` using the hash from that tester's manifest entry. Subsequent requests, reconnection, and state broadcasts check it. Also remove or suspend the device or tester as appropriate in Tailscale. Stop the foreground Serve process and the app after the session. [Tailnet offboarding](https://tailscale.com/docs/features/sharing/how-to/offboard)
 
-### Replacement invitations after a restart
+### Replacement invitations
 
-Restarting the backend discards sessions, room grants, and matches. Durable recovery is deferred to the planned SQLite milestone. Unexpired, unused, unrevoked invitations from the manifest can still be redeemed.
-
-Stop the backend and save the deployed manifest path. Use the generator in step 2 in a separate restricted directory to produce fresh tokens and hashes for affected testers. Use the original room ID and grant host access only to the designated host. Add the new hash records to the deployed manifest and keep its existing `.used` and `.revoked` files. Retain only the invitation records you intend to continue accepting, and record which hash belongs to each replacement. Set `SIEGE_INVITES_FILE` back to the deployed manifest path before starting the backend in private mode. Distribute the replacement tokens through the private channel. Testers reload the site and redeem their new invitations. The host can then create a new match.
+Issue replacements for expired, revoked, lost, or interrupted redemptions. Stop the backend and use the generator in step 2 in a separate restricted directory. Add the new hash records to the deployed manifest and retain the existing `.used` and `.revoked` markers. Set `SIEGE_INVITES_FILE` back to the deployed path before starting the backend. Use a lobby room or a fresh room code for replacement players, and grant creation privilege only to the designated host. Each replacement gets a new identity, so an invitation cannot reclaim an expired or revoked player's seat in a match that already started.
 
 ## Architecture Overview
 

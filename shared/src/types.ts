@@ -56,7 +56,7 @@ export const MatchConfigSchema = z.object({
   maxRedPlayers: z.number().int().positive(),
   maxBluePlayers: z.number().int().positive(),
   maxSpectators: z.number().int().nonnegative(),
-  difficulty: z.enum(['normal', 'hard']),
+  difficulty: z.enum(['normal', 'hard', 'beginner', 'intermediate', 'advanced']),
   durationMinutes: z.number().int().min(1).max(1440),
   seed: z.string().min(1).max(128),
   ruleset: z.enum(['operational', 'classic']).optional(),
@@ -149,6 +149,7 @@ export interface SimulationSnapshot {
     services?: { unit: string; port: number; running: boolean; available: boolean }[];
     terminal?: { user: string; cwd: string; host?: string };
     firewall?: string;
+    forwarding?: 'connected' | 'stopped' | 'unreachable';
   }[];
   links: { from: string; to: string; probe: 'ICMP' | 'HTTP'; reachable: boolean }[];
   events: SimulationEvent[];

@@ -1,7 +1,21 @@
+import { z } from 'zod';
 import { Account, CommandError, operator, root, VirtualFilesystem } from './filesystem';
+import { checkedMap, checkKeys, portNumber, virtualPath } from './snapshotValidation';
 
 const configPath = '/etc/ssh/sshd_config';
+export const groupIds: ReadonlyMap<string, number> = new Map([['root', 0], ['ops', 1000], ['deploy', 1001], ['users', 1003]]);
 type Identity = Account & { locked: boolean; password: boolean };
+const identityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+const snapshot = z.object({
+  accounts: z.array(z.object({
+    name: identityName, uid: z.number().int().nonnegative(), group: identityName, home: virtualPath,
+    locked: z.boolean(), password: z.boolean(),
+  }).strict()).max(4),
+  effective: z.object({
+    PermitRootLogin: z.boolean(), PasswordAuthentication: z.boolean(), PubkeyAuthentication: z.boolean(),
+    Port: portNumber, AllowUsers: z.array(identityName), AllowGroups: z.array(identityName),
+  }).strict(),
+}).strict();
 
 function parseConfig(text: string) {
   const config = {
@@ -38,7 +52,26 @@ export class VirtualSsh {
   private readonly accounts = new Map<string, Identity>();
   private effective: ReturnType<typeof parseConfig>;
 
-  constructor(private readonly fs: VirtualFilesystem, now: number, exposed: boolean, variant: boolean) {
+  snapshot() {
+    return { accounts: [...this.accounts.values()], effective: this.effective };
+  }
+
+  restore(value: unknown) {
+    const state = snapshot.parse(value);
+    const accounts = checkedMap(state.accounts.map((account) => [account.name, account]));
+    checkKeys(accounts, this.accounts);
+    for (const [name, account] of accounts) {
+      const original = this.account(name);
+      if (original.uid !== account.uid || original.home !== account.home || original.password !== account.password ||
+          !groupIds.has(account.group) || (account.group === 'root') !== (account.uid === 0)) {
+        throw new Error('Invalid virtual account identity');
+      }
+      this.accounts.set(name, account);
+    }
+    this.effective = state.effective;
+  }
+
+  constructor(private readonly fs: VirtualFilesystem, now: number, exposed: boolean, variant: boolean, allowPassword = true) {
     const identities: Account[] = [root, operator];
     if (exposed) identities.push(
       { name: 'release', uid: 1001, group: 'deploy', home: '/home/release' },
@@ -60,7 +93,7 @@ export class VirtualSsh {
     }
     fs.create('/', '/etc/ssh', root, now, 'directory');
     fs.systemFile(configPath, ['PermitRootLogin no', 'PubkeyAuthentication yes',
-      'PasswordAuthentication ' + (exposed ? 'yes' : 'no'), 'Port 22'].join('\n'), now, 0o600);
+      'PasswordAuthentication ' + (exposed && allowPassword ? 'yes' : 'no'), 'Port 22'].join('\n'), now, 0o600);
     fs.systemFile('/etc/sudoers', '%ops ALL\n', now, 0o440);
     fs.systemFile('/etc/crontab', exposed
       ? '*/5 * * * * release /opt/portal/report' : '', now, exposed && variant ? 0o666 : 0o644);
@@ -88,7 +121,7 @@ export class VirtualSsh {
   change(name: string, option: string, value: string, now: number) {
     const account = this.account(name);
     if (option === '-L' || option === '-U') account.locked = option === '-L';
-    else if (option === '-g' && ['ops', 'deploy', 'users'].includes(value) && account.uid !== 0) account.group = value;
+    else if (option === '-g' && value !== 'root' && groupIds.has(value) && account.uid !== 0) account.group = value;
     else throw new CommandError('Unsupported account change');
     this.syncAccounts(now);
   }
@@ -121,10 +154,9 @@ export class VirtualSsh {
 
   private syncAccounts(now: number) {
     const users = [...this.accounts.values()];
-    const groups = new Map([['root', 0], ['ops', 1000], ['deploy', 1001], ['users', 1003]]);
     this.fs.systemFile('/etc/passwd', users.map((user) =>
-      `${user.name}:x:${user.uid}:${groups.get(user.group)}::${user.home}:/bin/bash`).join('\n'), now);
-    this.fs.systemFile('/etc/group', [...groups].map(([group, gid]) =>
+      `${user.name}:x:${user.uid}:${groupIds.get(user.group)}::${user.home}:/bin/bash`).join('\n'), now);
+    this.fs.systemFile('/etc/group', [...groupIds].map(([group, gid]) =>
       `${group}:x:${gid}:${users.filter((user) => user.group === group).map((user) => user.name).join(',')}`).join('\n'), now);
     this.fs.systemFile('/etc/shadow', users.map(({ name, locked, password }) =>
       `${name}:${locked ? '!' : password ? '[virtual-password]' : '*'}:0:0:99999:7:::`).join('\n'), now, 0o640);

@@ -34,6 +34,7 @@ function mockSocket() {
     socket,
     receive: (event, payload) => act(() => {
       if (event === 'connect') socket.connected = true;
+      if (event === 'disconnect') socket.connected = false;
       listeners.get(event)(payload);
     }),
   };
@@ -270,6 +271,42 @@ test('restores membership on remount with the same guest credential', () => {
   expect(screen.getByRole('button', { name: 'Mark not ready' })).toBeEnabled();
   expect(screen.queryByRole('button', { name: 'Start match' })).not.toBeInTheDocument();
   expect(second.socket.disconnect).not.toHaveBeenCalled();
+});
+
+test('automatically resumes the same workspace and terminal after a transport disconnect', () => {
+  const { socket, receive } = mockSocket();
+  enterExercise(receive, blueRoom, exercise);
+  fireEvent.click(screen.getByRole('button', { name: 'Terminal' }));
+  expect(screen.getByRole('textbox', { name: 'Virtual command' })).toBeEnabled();
+  receive('disconnect');
+  expect(screen.getByRole('textbox', { name: 'Virtual command' })).toBeDisabled();
+  socket.active = true;
+  receive('connect_error', { message: 'websocket error' });
+  expect(screen.getByRole('alert')).toHaveTextContent('Reconnecting with your existing session');
+  receive('connect');
+  expect(socket.emit).toHaveBeenLastCalledWith('reconnectPlayer', { credential: guest.credential });
+  receive('room-snapshot', { ...blueRoom, phase: 'attack' });
+  const [console, ...devices] = exercise.devices;
+  receive('simulation-snapshot', { ...exercise, phase: 'attack', devices: [
+    { ...console, terminal: { user: 'operator', host: 'dns-01', cwd: '/tmp' } }, ...devices,
+  ] });
+  expect(screen.getByRole('textbox', { name: 'Virtual command' })).toBeDisabled();
+  receive('reconnect-success', { playerId: guest.playerId, roomId: room.roomId });
+  expect(screen.getByRole('textbox', { name: 'Virtual command' })).toBeEnabled();
+  expect(screen.getByText('operator@dns-01:/tmp$')).toBeVisible();
+  expect(socket.connect).toHaveBeenCalledTimes(1);
+});
+
+test('requests a new invitation when a returning private session is refused', () => {
+  const { receive } = mockSocket();
+  enterExercise(receive, blueRoom, exercise);
+  receive('private-access', { roomId: room.roomId, host: true });
+  receive('disconnect');
+  receive('connect_error', { message: 'An approved invitation is required' });
+  expect(screen.getByRole('alert')).toHaveTextContent('Your private session expired or was revoked');
+  expect(screen.getByLabelText('Invitation')).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Small Business Portal' })).not.toBeInTheDocument();
+  expect(sessionStorage.length).toBe(0);
 });
 
 test('disconnects a room member with a rejected credential before creating a replacement guest', () => {

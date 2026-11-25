@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto';
 import { Server as SocketIOServer, Socket } from 'socket.io';
-import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
-import { LobbyPlayerSnapshot, MatchConfig, MatchConfigSchema, MatchPhase, Role, RoomSnapshot, SimulationAction } from '../../shared';
+import { LobbyPlayerSnapshot, MatchConfig, MatchConfigSchema, MatchPhase, MatchPhaseSchema, Role, RoleSchema, RoomSnapshot, SimulationAction } from '../../shared';
+import type { Persistence } from './persistence';
 import { Session, SessionManager } from './sessionManager';
 import { SimulationMatch } from './simulation/match';
 import { projectSimulation } from './simulation/projection';
+import { checkedMap, playerId as playerIdSchema } from './simulation/snapshotValidation';
 
 const nonblank = z.string().refine((value) => value.trim().length > 0);
 const reconnectPayloadSchema = z.object({ credential: nonblank });
@@ -14,6 +16,15 @@ const joinPayloadSchema = reconnectPayloadSchema.extend({
 });
 
 type LobbyPlayer = Omit<LobbyPlayerSnapshot, 'connected'>;
+const storedRoom = z.object({
+  version: z.literal(1),
+  config: MatchConfigSchema,
+  phase: MatchPhaseSchema,
+  players: z.array(z.object({
+    id: playerIdSchema, name: z.string().trim().min(1).max(64), role: RoleSchema.nullable(), isReady: z.boolean(),
+  }).strict()),
+  simulation: z.unknown(),
+}).strict();
 
 export interface MatchRoom {
   players: Map<string, LobbyPlayer>;
@@ -78,9 +89,12 @@ export class MatchManager {
   private readonly connections = new WeakMap<LobbyPlayer, { socket: Socket; credential: string }>();
   private readonly memberships = new WeakMap<Socket, { roomId: string; room: MatchRoom; player: LobbyPlayer }>();
   private readonly gameplayBudgets = new WeakMap<LobbyPlayer, { remaining: number; at: number }>();
+  private readonly durableState = new WeakMap<MatchRoom, string>();
 
   constructor(io: SocketIOServer, private readonly sessionManager: SessionManager,
-    private readonly now = () => Math.floor(performance.timeOrigin + performance.now())) {
+    private readonly now = Date.now, private readonly storage?: Persistence,
+    private readonly roomGranted = (_playerId: string, _roomId: string) => true) {
+    if (storage) this.restoreRooms(storage);
     io.on('connection', (socket: Socket) => {
       const join = (data: unknown) => {
         const payload = joinPayloadSchema.safeParse(data);
@@ -123,12 +137,14 @@ export class MatchManager {
 
   public createRoom(roomId: string, config: MatchConfig, ownerPlayerId: string): void {
     if (matchRooms.has(roomId)) throw new Error('Room ' + roomId + ' already exists');
-    matchRooms.set(roomId, {
+    const room: MatchRoom = {
       players: new Map(),
       ownerPlayerId,
       phase: 'lobby',
       config: Object.freeze(MatchConfigSchema.parse(config))
-    });
+    };
+    this.persist(roomId, room);
+    matchRooms.set(roomId, room);
   }
 
   public joinRoom(socket: Socket, roomId: string, credential: string, playerName?: string): void {
@@ -151,6 +167,7 @@ export class MatchManager {
       }
       player = { id: playerId, name: playerName ?? 'Guest ' + playerId.slice(0, 8), role: null, isReady: false };
       room.players.set(playerId, player);
+      this.persist(roomId, room);
     }
     this.attach(socket, roomId, room, player, credential);
   }
@@ -161,17 +178,19 @@ export class MatchManager {
 
   public leaveRoom(socket: Socket, roomId: string): void {
     const { room, player } = this.requireMembership(socket, roomId);
+    this.syncSimulation(roomId, room);
     this.detach(socket, roomId, player);
     room.players.delete(player.id);
     room.simulation?.forgetPlayer(player.id);
     if (room.players.size === 0) {
+      this.storage?.removeRoom(roomId);
       this.clearSimulationTimer(room);
       matchRooms.delete(roomId);
     } else {
       if (room.ownerPlayerId === player.id) {
         room.ownerPlayerId = room.players.keys().next().value!;
       }
-      this.syncSimulation(roomId, room);
+      this.persist(roomId, room);
       this.publishSnapshot(roomId, room);
     }
     socket.emit('room-left', { roomId });
@@ -193,6 +212,7 @@ export class MatchManager {
     const { durationMinutes, difficulty, ruleset, seed, preparationSeconds } = room.config;
     room.simulation = new SimulationMatch(this.now(), durationMinutes, difficulty, ruleset !== 'classic', seed, preparationSeconds);
     room.phase = room.simulation.phase;
+    this.persist(roomId, room);
     this.publishSnapshot(roomId, room);
     this.scheduleSimulation(roomId, room);
   }
@@ -215,6 +235,7 @@ export class MatchManager {
     const priorEvent = simulation.eventVersion;
     const priorCwd = action.kind === 'terminal' ? simulation.cwd(player.id, action.deviceId) : undefined;
     const result = simulation.act(player.role, player.id, action);
+    this.persist(roomId, room);
     if (simulation.eventVersion !== priorEvent) {
       this.publishSimulation(roomId, room);
       if (action.kind === 'incident' || simulation.operational) this.scheduleSimulation(roomId, room);
@@ -230,7 +251,10 @@ export class MatchManager {
       throw new Error('You are not authorized to set ready status');
     }
     if (player.role !== 'red' && player.role !== 'blue') throw new Error('Select a team before setting ready status');
-    player.isReady = isReady;
+    if (player.isReady !== isReady) {
+      player.isReady = isReady;
+      this.persist(roomId, room);
+    }
     this.publishSnapshot(roomId, room);
   }
 
@@ -245,6 +269,7 @@ export class MatchManager {
       if (assigned >= limits[role]) throw new Error('The ' + role + ' team is full');
       player.role = role;
       player.isReady = false;
+      this.persist(roomId, room);
     }
     this.publishSnapshot(roomId, room);
   }
@@ -262,6 +287,59 @@ export class MatchManager {
 
   public getMatchRoom(roomId: string): MatchRoom | undefined {
     return matchRooms.get(roomId);
+  }
+
+  private persist(roomId: string, room: MatchRoom) {
+    if (!this.storage) return;
+    const simulation = room.simulation?.snapshot() ?? null;
+    const snapshot = {
+      version: 1, config: room.config, phase: room.phase, players: [...room.players.values()],
+      simulation,
+    };
+    // With identical topology, objectives and phase, a later clock/uptime sample
+    // can be replayed from the prior checkpoint. Serialize once for no-op reads.
+    const state = JSON.stringify(snapshot, function (key, value: unknown) {
+      if (this === simulation && (key === 'now' || key === 'availability')) return undefined;
+      return value;
+    });
+    const fingerprint = createHash('sha256').update(room.ownerPlayerId).update(state).digest('hex');
+    if (this.durableState.get(room) === fingerprint) return;
+    this.storage.putRoom(roomId, room.ownerPlayerId, snapshot);
+    this.durableState.set(room, fingerprint);
+  }
+
+  private restoreRooms(storage: Persistence) {
+    const joined = new Set<string>();
+    const restored = new Map<string, MatchRoom>();
+    for (const { roomId, ownerPlayerId, value } of storage.loadRooms()) {
+      try {
+        const { config, players: roster, phase, simulation } = storedRoom.parse(value);
+        const players = checkedMap(roster.map((player) => [player.id, player]));
+        const { maxRedPlayers, maxBluePlayers, maxSpectators } = config;
+        if (!this.sessionManager.hasPlayer(ownerPlayerId) || !this.roomGranted(ownerPlayerId, roomId) ||
+            roster.length + Number(!players.has(ownerPlayerId)) > maxRedPlayers + maxBluePlayers + maxSpectators ||
+            roster.filter(({ role }) => role === 'red').length > maxRedPlayers ||
+            roster.filter(({ role }) => role === 'blue').length > maxBluePlayers ||
+            roster.filter(({ role }) => role === 'spectator').length > maxSpectators ||
+            (phase !== 'lobby' && (!players.has(ownerPlayerId) || !roster.length)) ||
+            roster.some(({ id, role, isReady }) => joined.has(id) ||
+              !this.sessionManager.hasPlayer(id) || !this.roomGranted(id, roomId) ||
+              (isReady && (role === null || role === 'spectator')) || (phase !== 'lobby' && role === null))) {
+          throw new Error('Invalid roster, identity, ownership, or room grant');
+        }
+        const recovered = simulation === null ? undefined : SimulationMatch.restore(simulation, config, players);
+        if ((recovered?.phase ?? 'lobby') !== phase) throw new Error('Room and simulation phases disagree');
+        for (const { id } of roster) joined.add(id);
+        restored.set(roomId, { ownerPlayerId, config: Object.freeze(config), phase, players, simulation: recovered });
+      } catch (error) {
+        throw new Error(`Cannot restore room ${JSON.stringify(roomId)}: ${(error as Error).message}`);
+      }
+    }
+    const startupTime = this.now();
+    for (const [roomId, room] of restored) {
+      matchRooms.set(roomId, room);
+      if (!this.syncSimulation(roomId, room, startupTime)) this.scheduleSimulation(roomId, room);
+    }
   }
 
   private findMembership(playerId: string): [string, MatchRoom] | undefined {
@@ -382,9 +460,10 @@ export class MatchManager {
     }
   }
 
-  private syncSimulation(roomId: string, room: MatchRoom): boolean {
-    if (!room.simulation?.advance(this.now())) return false;
+  private syncSimulation(roomId: string, room: MatchRoom, wallTime = this.now()): boolean {
+    if (!room.simulation?.advance(wallTime)) return false;
     room.phase = room.simulation.phase;
+    this.persist(roomId, room);
     this.scheduleSimulation(roomId, room);
     return true;
   }

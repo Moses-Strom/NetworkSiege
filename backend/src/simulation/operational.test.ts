@@ -207,6 +207,35 @@ it.each(['nginx', 'portal-auth'])('contains a red %s outage when the affected un
   expect(run(match, support, 'red').output).toContain('connection unavailable');
 });
 
+it('uses the configured resolver and distinguishes DNS transports in terminal, telemetry and scoring', () => {
+  const match = start();
+  match.advance(match.preparationEndsAt);
+  expect(run(match, 'dig portal.siege.test').exitCode).toBe(0);
+  expect(run(match, 'ping 198.51.100.53').exitCode).toBe(0);
+  expect(run(match, 'sudo resolverctl set 127.0.0.1').exitCode).toBe(1);
+  expect(run(match, 'sudo resolverctl set 198.51.100.99').exitCode).toBe(0);
+  expect(run(match, 'cat /etc/resolv.conf').output).toContain('nameserver 198.51.100.99');
+  expect(run(match, 'dig portal.siege.test').output).toContain('Virtual DNS server unavailable');
+  expect(view(match, 'blue').requiredServices.find(({ id }) => id === 'dns-01/named')?.available).toBe(false);
+  expect(run(match, 'ping 198.51.100.53').exitCode).toBe(0);
+  expect(run(match, 'sudo resolverctl set 198.51.100.53').exitCode).toBe(0);
+  for (const command of ['sudo ufw deny out 53/udp', 'sudo ufw allow out 53',
+    'sudo ufw default allow incoming', 'sudo ufw logging on', 'sudo ufw enable']) {
+    expect(run(match, command).exitCode).toBe(0);
+  }
+  expect(run(match, 'dig portal.siege.test').exitCode).toBe(1);
+  expect(run(match, 'dig +tcp portal.siege.test').exitCode).toBe(0);
+  const dnsScan = run(match, 'nmap 198.51.100.53').output;
+  expect(dnsScan).toContain('53  open  dns (tcp)');
+  expect(dnsScan).not.toContain('53  open  dns (udp)');
+  expect(run(match, 'journalctl -u ufw').output).toContain('[UFW BLOCK] OUT SRC=192.0.2.24 DST=198.51.100.53 PORT=53 PROTO=UDP');
+  match.advance(match.now + 1000);
+  expect(run(match, 'sudo ufw delete deny out 53/udp').exitCode).toBe(0);
+  match.advance(match.now + 1000);
+  expect(view(match, 'blue').requiredServices.find(({ id }) => id === 'dns-01/named'))
+    .toMatchObject({ available: true, uptimePercent: 50 });
+});
+
 it('models profile drift, scheduled reports and isolated match state', () => {
   const match = start('beta', 10);
   const other = start('beta', 10);
@@ -225,4 +254,69 @@ it('models profile drift, scheduled reports and isolated match state', () => {
   run(match, 'sudo edit /etc/crontab 1 ""');
   match.advance(600_000);
   expect(run(match, 'journalctl -u cron').output.split('\n').filter(Boolean)).toHaveLength(1);
+});
+
+it('validates staged forwarder changes and exposes missing feeds only to Blue', () => {
+  const match = start();
+  const state = () => view(match, 'blue').devices.find(({ id }) => id === 'web-01')?.forwarding;
+  expect(state()).toBe('connected');
+  expect(run(match, 'sudo edit /etc/journal-forwarding.conf 1 "Collector=invalid"').exitCode).toBe(0);
+  expect(run(match, 'sudo systemctl reload journal-forwarding').exitCode).toBe(1);
+  expect(state()).toBe('connected');
+  expect(run(match, 'sudo edit /etc/journal-forwarding.conf 1 "Collector=198.51.100.99"').exitCode).toBe(0);
+  expect(run(match, 'sudo systemctl reload journal-forwarding').exitCode).toBe(0);
+  expect(state()).toBe('unreachable');
+  expect(view(match, 'blue').monitoringOnline).toBe(true);
+  expect(run(match, 'sudo systemctl stop nginx').exitCode).toBe(0);
+  expect(run(match, 'journalctl -u nginx').output).toContain('nginx stopped by root');
+  expect(view(match, 'blue').events.some(({ message }) => message.includes('nginx stopped'))).toBe(false);
+  expect(run(match, 'sudo edit /etc/journal-forwarding.conf 1 "Collector=198.51.100.60"').exitCode).toBe(0);
+  expect(run(match, 'sudo systemctl reload journal-forwarding').exitCode).toBe(0);
+  expect(state()).toBe('connected');
+  expect(run(match, 'sudo systemctl start nginx').exitCode).toBe(0);
+  expect(view(match, 'blue').events.some(({ message }) => message.includes('nginx started'))).toBe(true);
+  expect(view(match, 'blue').events.some(({ message }) => message.includes('nginx stopped'))).toBe(false);
+  expect(view(match, 'red').devices.every(({ forwarding }) => forwarding === undefined)).toBe(true);
+  expect(view(match, 'spectator').devices.every(({ forwarding }) => forwarding === undefined)).toBe(true);
+});
+
+it('inspects actual listeners and changes group access under virtual permissions', () => {
+  const match = start();
+  expect(run(match, 'touch notes').exitCode).toBe(0);
+  expect(run(match, 'chgrp deploy notes').exitCode).toBe(1);
+  expect(run(match, 'sudo chgrp nonexistent notes').exitCode).toBe(1);
+  expect(run(match, 'sudo chgrp deploy notes').exitCode).toBe(0);
+  expect(run(match, 'stat notes').output).toContain('operator:deploy');
+  expect(run(match, 'ping 198.51.100.53').exitCode).toBe(0);
+  const listeners = () => run(match, 'ss -lntu', 'blue', 'dns-01').output;
+  expect(listeners()).toContain('udp   UNCONN *:53');
+  expect(listeners()).toContain('tcp   LISTEN *:53');
+  expect(run(match, 'sudo systemctl stop named', 'blue', 'dns-01').exitCode).toBe(0);
+  expect(listeners()).not.toContain('*:53');
+});
+
+it('recreates seeded profiles and varies topology, monitoring, and account policy', () => {
+  const generate = (seed: string, profile: 'beginner' | 'intermediate' | 'advanced') =>
+    new SimulationMatch(1000, 1, profile, true, seed, 5);
+  const conditions = (match: SimulationMatch) => ({
+    segments: match.network.segments,
+    addresses: [...match.network.hosts.values()].map(({ interfaces }) => interfaces),
+    webSensor: match.network.available('web-01', 'web-01/auditd'),
+    dnsFeed: match.network.forwardingStatus('dns-01')
+  });
+  const first = generate('beta', 'intermediate');
+  expect(conditions(generate('beta', 'intermediate'))).toEqual(conditions(first));
+  const other = generate('alpha', 'intermediate');
+  expect([conditions(first).webSensor, conditions(first).dnsFeed])
+    .not.toEqual([conditions(other).webSensor, conditions(other).dnsFeed]);
+  const beginner = generate('beta', 'beginner');
+  const advanced = generate('beta', 'advanced');
+  expect(conditions(beginner)).toMatchObject({ dnsFeed: 'connected', webSensor: true });
+  expect(conditions(advanced)).toMatchObject({ segments: expect.arrayContaining([expect.objectContaining({ id: 'telemetry' })]) });
+  expect(advanced.network.forwardingStatus('web-01')).toBe('connected');
+  expect(advanced.network.available('web-01', 'soc-01/sshd')).toBe(false);
+  expect(JSON.stringify(view(advanced, 'red'))).not.toContain('telemetry');
+  advanced.advance(advanced.preparationEndsAt);
+  expect(run(advanced, support, 'red').exitCode).toBe(1);
+  expect(run(advanced, release, 'red').exitCode).toBe(0);
 });

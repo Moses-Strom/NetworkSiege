@@ -1,4 +1,5 @@
 import { randomUUID, randomBytes, createHash } from 'crypto';
+import type { Persistence, StoredGrant } from './persistence';
 
 // Define a custom error for session-related issues
 export class SessionError extends Error {
@@ -26,20 +27,42 @@ export interface Session {
   isRevoked: boolean;
 }
 
-// In-memory session store with interface for future SQLite persistence
 export class SessionManager {
-  private sessions: Map<string, Session> = new Map();
+  private readonly sessions = new Map<string, Session>();
+  private readonly players = new Map<string, Session>();
   
-  constructor(private readonly approved = (_playerId: string) => true) {
-    // Initialize with a clean state 
-    this.sessions = new Map();
+  constructor(private readonly approved = (_playerId: string) => true, private readonly storage?: Persistence) {
+    for (const session of storage?.loadSessions() ?? []) this.remember(session);
+  }
+
+  private remember(session: Session) {
+    this.sessions.set(session.credentialHash, session);
+    this.players.set(session.playerId, session);
+  }
+
+  hasPlayer(playerId: string) {
+    return this.players.has(playerId);
+  }
+
+  revokePlayer(playerId: string) {
+    const session = this.players.get(playerId);
+    if (!session || session.isRevoked) return;
+    this.storage?.revoke(playerId);
+    session.isRevoked = true;
+  }
+
+  validateGrantRecords(grants: ReadonlyMap<string, StoredGrant>) {
+    if (grants.size !== this.players.size || [...this.players].some(([id, session]) =>
+      (grants.get(id)?.inviteExpiresAt ?? 0) <= session.createdAt.getTime())) {
+      throw new Error('Invalid or incomplete private session grants');
+    }
   }
   
   /**
    * Creates a new guest session with server-issued player ID and secure credential
    * @returns Object containing the player ID and raw session credential for client storage
    */
-  createSession(): { playerId: string; credential: string } {
+  createSession(grant?: StoredGrant, now = Date.now()): { playerId: string; credential: string } {
     // Generate unique, server-issued player ID using crypto.randomUUID()
     const playerId = randomUUID();
     
@@ -51,18 +74,19 @@ export class SessionManager {
     const credentialHash = createHash('sha256').update(credential).digest('hex');
     
     // Set session expiration to 24 hours from creation
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(now + 24 * 60 * 60 * 1000);
     
     // Create and store the session 
     const session: Session = {
       playerId,
       credentialHash,
-      createdAt: new Date(),
+      createdAt: new Date(now),
       expiresAt,
       isRevoked: false
     };
     
-    this.sessions.set(credentialHash, session);
+    this.storage?.createSession(session, grant);
+    this.remember(session);
     
     return { 
       playerId, 
@@ -87,10 +111,10 @@ export class SessionManager {
     }
     
     // Check if session has expired
-    if (new Date() > session.expiresAt) {
+    if (Date.now() >= session.expiresAt.getTime()) {
       // Mark as revoked and remove from store to prevent reuse
-      session.isRevoked = true;
-      this.sessions.delete(credentialHash);
+      this.revokePlayer(session.playerId);
+      if (!this.storage) this.sessions.delete(credentialHash);
       return null;
     }
     
@@ -105,11 +129,7 @@ export class SessionManager {
   revokeSession(credential: string): void {
     const credentialHash = createHash('sha256').update(credential).digest('hex');
     const session = this.sessions.get(credentialHash);
-    if (session) {
-      session.isRevoked = true;
-      // Note: We don't delete immediately to prevent race conditions, 
-      // but validation will reject revoked sessions
-    }
+    if (session) this.revokePlayer(session.playerId);
   }
   
   /**
@@ -118,8 +138,10 @@ export class SessionManager {
   cleanupExpiredSessions(): void {
     const now = new Date();
     for (const [credential, session] of this.sessions.entries()) {
-      if (now > session.expiresAt || session.isRevoked) {
+      if (now >= session.expiresAt || session.isRevoked) {
+        this.revokePlayer(session.playerId);
         this.sessions.delete(credential);
+        if (!this.storage) this.players.delete(session.playerId);
       }
     }
   }
@@ -135,7 +157,9 @@ export class SessionManager {
    * Clears all sessions from memory - primarily for testing purposes
    */
   clearAllSessions(): void {
+    if (this.storage) throw new SessionError('Cannot clear durable sessions');
     this.sessions.clear();
+    this.players.clear();
   }
   
   /**
@@ -150,17 +174,11 @@ export class SessionManager {
       throw new SessionError('Invalid or expired session cannot be rotated');
     }
     
-    const playerId = session.playerId;
-    
-    // Revoke the old credential immediately (will be marked as revoked)
-    this.revokeSession(oldCredential);
-    
-    // Create a new session for the same player
-    const { playerId: newPlayerId, credential } = this.createSession();
-    if (newPlayerId !== playerId) {
-      throw new SessionError('New session does not match existing player ID');
-    }
-    
-    return { playerId, credential };
+    const credential = randomBytes(32).toString('hex');
+    const replacement = { ...session, credentialHash: createHash('sha256').update(credential).digest('hex') };
+    this.storage?.rotate(replacement);
+    this.sessions.delete(session.credentialHash);
+    this.remember(replacement);
+    return { playerId: session.playerId, credential };
   }
 }

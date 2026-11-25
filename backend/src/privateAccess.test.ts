@@ -89,7 +89,8 @@ function launchPrivateProcess(inviteFile: string | undefined, privateOrigin: str
   return spawn(process.execPath, [
     '-r', require.resolve('ts-node/register/transpile-only'), path.join(__dirname, 'index.ts')
   ], {
-    env: privateEnv({ PORT: '0', SIEGE_INVITES_FILE: inviteFile, SIEGE_PRIVATE_ORIGIN: privateOrigin }),
+    env: privateEnv({ PORT: '0', SIEGE_INVITES_FILE: inviteFile, SIEGE_PRIVATE_ORIGIN: privateOrigin,
+      SIEGE_DB_PATH: path.join(directory, 'private-process.sqlite') }),
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 10000
   });
@@ -257,7 +258,7 @@ it('allows a host to start three sequential matches and rejects duplicates until
   }
 });
 
-it('invalidates credentials on restart, retains redemption and revocation markers, and accepts a replacement', async () => {
+it('restores host credentials and room scope, retains invitation markers, and accepts a replacement', async () => {
   const used = randomBytes(32).toString('hex');
   const revoked = randomBytes(32).toString('hex');
   const replacement = randomBytes(32).toString('hex');
@@ -275,9 +276,20 @@ it('invalidates credentials on restart, retains redemption and revocation marker
   });
   writeFileSync(restartFile, JSON.stringify([...priorInvites, manifestEntry(replacement, 'restart', true)]));
   await withPrivateProcess(restartFile, async () => {
-    await denied({ credential: previous.credential }, required);
     await denied({ invitation: used }, required);
     await denied({ invitation: revoked }, required);
+    const restored = open({ credential: previous.credential });
+    const connected = next(restored, 'connect');
+    const grant = next(restored, 'private-access');
+    restored.connect();
+    await connected;
+    await expect(grant).resolves.toEqual({ roomId: 'restart', host: true });
+    const request = { roomId: 'restart', credential: previous.credential };
+    await expect(call(restored, 'create-room', { ...request, config }, 'error'))
+      .resolves.toMatchObject({ message: 'Room restart already exists' });
+    await expect(call(restored, 'join-room', request, 'room-snapshot'))
+      .resolves.toMatchObject({ ownerPlayerId: previous.playerId });
+    await call(restored, 'leave-room', request, 'room-left');
     const host = await redeem(replacement);
     expect(host.playerId).not.toBe(previous.playerId);
     expect(host.grant).toEqual({ roomId: 'restart', host: true });

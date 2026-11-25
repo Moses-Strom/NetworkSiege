@@ -1,7 +1,8 @@
 import { spawn } from 'child_process';
 import { once } from 'events';
 import { Server } from 'http';
-import { existsSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import path from 'path';
 import { createInterface } from 'readline';
 import { MatchManager } from './matchManager';
@@ -28,10 +29,11 @@ describe('Backend startup', () => {
   });
 
   it('serves the health route when run directly with a configured port', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'siege-startup-'));
     const child = spawn(process.execPath, [
       '-r', require.resolve('ts-node/register'), path.join(__dirname, 'index.ts')
     ], {
-      env: { ...process.env, PORT: '0' },
+      env: { ...process.env, PORT: '0', SIEGE_DB_PATH: path.join(directory, 'startup.sqlite') },
       stdio: ['ignore', 'pipe', 'inherit'],
       timeout: 10000
     });
@@ -73,6 +75,7 @@ describe('Backend startup', () => {
       output.close();
       child.kill();
       await closed;
+      rmSync(directory, { recursive: true, force: true });
     }
   }, 16000);
 });

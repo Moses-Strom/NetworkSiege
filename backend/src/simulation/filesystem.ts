@@ -1,3 +1,6 @@
+import { z } from 'zod';
+import { checkedMap, timestamp, virtualPath } from './snapshotValidation';
+
 type Metadata = { owner: string; group: string; mode: number; modifiedAt: number };
 type Entry = Metadata & ({ kind: 'directory' } | { kind: 'file'; text: string });
 export type Account = { name: string; uid: number; group: string; home: string };
@@ -12,8 +15,29 @@ export class CommandError extends Error {
 const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
+const metadata = z.object({ owner: z.string().min(1), group: z.string().min(1),
+  mode: z.number().int().min(0).max(0o777), modifiedAt: timestamp });
+const snapshot = z.array(z.tuple([virtualPath, z.discriminatedUnion('kind', [
+  metadata.extend({ kind: z.literal('directory') }).strict(),
+  metadata.extend({ kind: z.literal('file'), text: z.string() }).strict(),
+])]));
+
 export class VirtualFilesystem {
   private readonly entries = new Map<string, Entry>();
+
+  snapshot() {
+    return [...this.entries.entries()];
+  }
+
+  restore(value: unknown) {
+    const entries = checkedMap(snapshot.parse(value));
+    if (entries.get('/')?.kind !== 'directory' ||
+        [...entries.keys()].some((path) => entries.get(parent(path))?.kind !== 'directory')) {
+      throw new Error('Invalid virtual filesystem tree');
+    }
+    this.entries.clear();
+    for (const [path, entry] of entries) this.entries.set(path, entry);
+  }
 
   constructor(hostname: string, now: number) {
     for (const path of ['/', '/etc', '/var', '/var/log', '/home', '/root', '/tmp', operator.home]) {
@@ -66,6 +90,14 @@ export class VirtualFilesystem {
     if (user.uid !== 0) throw new CommandError('chown: Operation not permitted');
     const entry = this.require(this.resolve(cwd, input, user));
     Object.assign(entry, { owner: owner.name, group: owner.group, modifiedAt: now });
+  }
+
+  chgrp(cwd: string, input: string, user: Account, group: string, now: number) {
+    const entry = this.require(this.resolve(cwd, input, user));
+    if (user.uid !== 0 && (entry.owner !== user.name || user.group !== group)) {
+      throw new CommandError('chgrp: Operation not permitted');
+    }
+    Object.assign(entry, { group, modifiedAt: now });
   }
 
   write(cwd: string, input: string, contents: string, user: Account, now: number) {

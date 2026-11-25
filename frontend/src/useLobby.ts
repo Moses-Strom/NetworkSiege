@@ -196,18 +196,22 @@ export function useLobby() {
     socket.on('connect_error', (failure) => {
       invitation = '';
       if (failure?.message === 'An approved invitation is required') {
+        const hadSession = session !== null;
         session = null;
         storeSession(null);
         setPlayerId(null);
         setPrivateGrant(undefined);
         showRoom(null);
         setInviteRequired(true);
-        goOffline(failure.message);
+        goOffline(hadSession
+          ? 'Your private session expired or was revoked. Enter an approved invitation to reconnect.'
+          : failure.message);
         return;
       }
       setConnection('offline');
-      setError(failure?.message === 'Access denied for this origin' ? failure.message : 'Could not connect to the Network Siege server.');
-
+      setError(failure?.message === 'Access denied for this origin' ? failure.message :
+        session && socket.active ? 'Server unavailable. Reconnecting with your existing session…' :
+          'Could not connect to the Network Siege server.');
     });
 
     socket.on('disconnect', () => {

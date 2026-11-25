@@ -4,7 +4,7 @@
 
 Network Siege is a multiplayer-first, server-authoritative cybersecurity simulation. Red and blue teams share a fictional enterprise network. Reward technical reasoning, operational discipline, and realistic incident response.
 
-Continue incrementally with Node.js, TypeScript, Express, Socket.IO, React, and planned SQLite. Detailed gameplay requirements remain in [GAME_DESIGN.md](GAME_DESIGN.md); this document records current implementation direction, not completion. The root ARCHITECTURE.md still describes an obsolete FastAPI/PostgreSQL/JWT stack and must not drive implementation.
+Continue incrementally with Node.js, TypeScript, Express, Socket.IO, React, and SQLite. Detailed gameplay requirements remain in [GAME_DESIGN.md](GAME_DESIGN.md); this document records current implementation direction, not completion. The root ARCHITECTURE.md still describes an obsolete FastAPI/PostgreSQL/JWT stack and must not drive implementation.
 
 ## Interface direction
 
@@ -34,6 +34,14 @@ These user-approved refinements take precedence where the older design document 
 7. Full gameplay: detection, incident response, service availability, scoring, replay/debrief, randomized scenarios, and difficulty settings, following GAME_DESIGN.md.
 
 Each stage is a sequence of small tasks, not a single model assignment. [TASKS.md](../TASKS.md) tracks implementation; [CURRENT_HANDOFF.md](../CURRENT_HANDOFF.md) identifies the immediate task.
+
+## Alpha 0.3 implementation direction
+
+Use the operational network's reachability decisions for virtual commands, required availability checks, and journal transport. Keep process state, configured endpoints, and remotely observed availability distinct. Add new Small Business Portal profiles as deterministic starting configurations within the same simulation.
+
+## Alpha 0.4A implementation direction
+
+Maintain one authoritative writer and one durable snapshot per room. Commit gameplay changes before publishing replies and restore the absolute deadlines before listening. Preserve the existing role projections and invitation marker checks. Add migration and process-restart coverage when changing durable schemas or simulation semantics. Use [persistence operations and recovery](PERSISTENCE.md) for deployment and recovery procedures. Competition history, full replay, and team coordination remain separate work.
 
 ## Development workflow
 

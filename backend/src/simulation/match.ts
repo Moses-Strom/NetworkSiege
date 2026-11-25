@@ -1,8 +1,12 @@
-import type { GameplayPhase, IncidentId, Role, SimulationAction, SimulationEvent, TerminalResult } from '../../../shared';
+import type { GameplayPhase, IncidentId, MatchConfig, Role, SimulationAction, SimulationEvent, TerminalResult } from '../../../shared';
+import { EventSeveritySchema } from '../../../shared';
+import { z } from 'zod';
 import { Account, CommandError, operator } from './filesystem';
+import { Transport } from './firewall';
 import { incidentCatalog, IncidentState } from './incidents';
-import { collector, dns, Host, portal, VirtualNetwork, workstation } from './network';
+import { collector, forwardingConfig, Host, portal, ProbeProtocol, VirtualNetwork, workstation } from './network';
 import { Availability } from './scoring';
+import { checkedMap, checkKeys, playerId, portNumber, timestamp, virtualPath } from './snapshotValidation';
 import { interpret, TerminalContext } from './terminal';
 
 export const responseWindowMs = 20_000;
@@ -15,6 +19,32 @@ const accessRoutes = [
   { user: 'support', card: 'support-card' },
   { user: 'release', card: 'release-card' }
 ];
+const incidentId = z.enum(['web-disruption', 'account-activity', 'config-drift']);
+const outcome = z.enum(['available', 'pending', 'completed', 'contained', 'expired', 'exhausted']);
+const keyed = <T extends z.ZodTypeAny>(key: z.ZodType<string>, value: T) => z.array(z.tuple([key, value]));
+const deviceId = z.string().min(1).max(32);
+const snapshotSchema = z.object({
+  version: z.literal(1),
+  startedAt: timestamp, preparationEndsAt: timestamp, endsAt: timestamp, now: timestamp,
+  phase: z.enum(['preparation', 'attack', 'ended']),
+  nextEventId: z.number().int().positive().safe(), nextCronAt: timestamp,
+  network: z.unknown(), availability: z.unknown(),
+  incidents: keyed(incidentId, z.object({ outcome, recovered: z.boolean(), resolvesAt: timestamp.optional() }).strict()),
+  events: z.array(z.object({
+    id: z.number().int().positive().safe(), at: timestamp, deviceId: deviceId.nullable(),
+    unit: z.string(), kind: z.enum(['phase', 'service', 'incident', 'defense', 'objective']),
+    severity: EventSeveritySchema, message: z.string(), collected: z.boolean(), private: z.literal(true).optional(),
+  }).strict()).min(1).max(logLimit),
+  directories: keyed(playerId, keyed(deviceId, virtualPath)),
+  discovered: keyed(playerId, z.array(deviceId)),
+  shells: keyed(playerId, keyed(deviceId, z.object({
+    host: deviceId, user: z.string(), cwd: virtualPath, role: z.enum(['red', 'blue']), port: portNumber,
+  }).strict())),
+  attemptedAccessRoutes: z.array(z.enum(['support-card', 'release-card'])).max(2),
+  accessExhaustionAt: timestamp.optional(),
+  assignedObjective: incidentId.optional(), objectiveNotice: z.string().optional(),
+  redStoppedUnits: z.array(z.string()),
+}).strict();
 
 export class SimulationMatch {
   readonly network: VirtualNetwork;
@@ -37,7 +67,7 @@ export class SimulationMatch {
   assignedObjective?: IncidentId;
   objectiveNotice?: string;
 
-  constructor(readonly startedAt: number, durationMinutes: number, readonly difficulty: 'normal' | 'hard',
+  constructor(readonly startedAt: number, durationMinutes: number, readonly difficulty: MatchConfig['difficulty'],
     readonly operational = false, seed = '', preparationSeconds?: number) {
     this.now = startedAt;
     this.nextCronAt = (Math.floor(startedAt / cronIntervalMs) + 1) * cronIntervalMs;
@@ -45,12 +75,101 @@ export class SimulationMatch {
     const duration = durationMinutes * 60_000;
     this.preparationEndsAt = startedAt + (preparationSeconds === undefined ? Math.min(60_000, duration / 4) : preparationSeconds * 1000);
     this.endsAt = startedAt + duration;
-    this.network = new VirtualNetwork(startedAt, operational, seed);
+    this.network = new VirtualNetwork(startedAt, operational, seed, difficulty);
     if (operational) this.assignedObjective = 'account-activity';
     this.record(null, 'match', 'phase', 'info', 'Preparation started');
     for (const host of this.network.hosts.values()) {
       this.record(host.id, 'systemd', 'service', 'info', 'Virtual system started and initial units loaded');
     }
+  }
+
+  snapshot(): unknown {
+    return {
+      version: 1, startedAt: this.startedAt, preparationEndsAt: this.preparationEndsAt,
+      endsAt: this.endsAt, now: this.now, phase: this.phase,
+      nextEventId: this.nextEventId, nextCronAt: this.nextCronAt,
+      network: this.network.snapshot(), availability: this.availability.snapshot(),
+      incidents: this.incidents.map(({ definition, ...state }) => [definition.id, state]),
+      events: this.events,
+      directories: [...this.directories].map(([id, tabs]) => [id, [...tabs]]),
+      discovered: [...this.discovered].map(([id, hosts]) => [id, [...hosts]]),
+      shells: [...this.shells].map(([id, tabs]) => [id, [...tabs].map(([base, shell]) => [
+        base, { host: shell.host.id, user: shell.user.name, cwd: shell.cwd, role: shell.role, port: shell.port },
+      ])]),
+      attemptedAccessRoutes: [...this.attemptedAccessRoutes],
+      accessExhaustionAt: this.accessExhaustionAt,
+      assignedObjective: this.assignedObjective, objectiveNotice: this.objectiveNotice,
+      redStoppedUnits: [...this.redStoppedUnits],
+    };
+  }
+
+  static restore(value: unknown, config: MatchConfig, players: ReadonlyMap<string, { role: Role | null }>) {
+    const state = snapshotSchema.parse(value);
+    const match = new SimulationMatch(state.startedAt, config.durationMinutes, config.difficulty,
+      config.ruleset !== 'classic', config.seed, config.preparationSeconds);
+    const expectedPhase = state.now < match.preparationEndsAt ? 'preparation' :
+      state.now < match.endsAt ? 'attack' : 'ended';
+    if (state.now < state.startedAt || state.now > state.endsAt || state.phase !== expectedPhase ||
+        state.preparationEndsAt !== match.preparationEndsAt || state.endsAt !== match.endsAt ||
+        (match.operational && state.nextCronAt !== (Math.floor(state.now / cronIntervalMs) + 1) * cronIntervalMs)) {
+      throw new Error('Invalid simulation clock or phase');
+    }
+    match.now = state.now;
+    match.phase = state.phase;
+    match.nextCronAt = state.nextCronAt;
+    match.nextEventId = state.nextEventId;
+    match.network.restore(state.network, state.now);
+    match.availability.restore(state.availability, match.network, Math.max(0, state.now - match.preparationEndsAt));
+    const incidents = checkedMap(state.incidents);
+    checkKeys(incidents, new Map(match.incidents.map(({ definition }) => [definition.id, definition])));
+    for (const incident of match.incidents) Object.assign(incident, incidents.get(incident.definition.id));
+    if (state.events.some((event, index) =>
+      event.id !== state.nextEventId - state.events.length + index ||
+      event.at < state.startedAt || event.at > state.now || event.at < (state.events[index - 1]?.at ?? state.startedAt) ||
+      (event.deviceId !== null && !match.network.hosts.has(event.deviceId)))) {
+      throw new Error('Invalid simulation event history');
+    }
+    match.events.splice(0, match.events.length, ...state.events);
+    for (const [id, tabs] of checkedMap(state.directories)) {
+      if (!players.has(id)) throw new Error('Invalid directory owner');
+      for (const [base] of tabs) match.network.getHost(base);
+      match.directories.set(id, checkedMap(tabs));
+    }
+    for (const [id, devices] of checkedMap(state.discovered)) {
+      if (!players.has(id)) throw new Error('Invalid discovery owner');
+      for (const device of devices) match.network.getHost(device);
+      match.discovered.set(id, new Set(devices));
+    }
+    for (const [id, tabs] of checkedMap(state.shells)) {
+      const restored = new Map<string, RemoteShell>();
+      if (!players.has(id) || (!match.operational && tabs.length)) throw new Error('Invalid virtual shell owner');
+      for (const [base, shell] of checkedMap(tabs)) {
+        const host = match.network.getHost(shell.host);
+        if (!host.ssh || players.get(id)?.role !== shell.role ||
+            (shell.role === 'red' && (base !== workstation || host.id !== 'web-01' || state.phase === 'preparation')) ||
+            (shell.role === 'blue' && (base === workstation || !match.knows(id, 'blue', base))) ||
+            !match.network.sshSessionAvailable(base, host, shell.port)) {
+          throw new Error('Invalid virtual shell context');
+        }
+        restored.set(base, { base: match.network.getHost(base), host, user: host.ssh.account(shell.user),
+          cwd: shell.cwd, role: shell.role, port: shell.port });
+      }
+      match.shells.set(id, restored);
+    }
+    for (const route of state.attemptedAccessRoutes) match.attemptedAccessRoutes.add(route);
+    for (const unit of state.redStoppedUnits) {
+      match.network.service(unit);
+      match.redStoppedUnits.add(unit);
+    }
+    match.accessExhaustionAt = state.accessExhaustionAt;
+    match.assignedObjective = state.assignedObjective;
+    match.objectiveNotice = state.objectiveNotice;
+    if (match.incidents.some((incident) => incident.outcome === 'pending' &&
+        (incident.resolvesAt === undefined || incident.resolvesAt <= state.now || state.phase !== 'attack')) ||
+        (match.nextDeadline !== undefined && match.nextDeadline <= state.now)) {
+      throw new Error('Invalid pending simulation deadline');
+    }
+    return match;
   }
 
   get nextDeadline() {
@@ -149,7 +268,7 @@ export class SimulationMatch {
     this.directories.delete(playerId);
     this.discovered.delete(playerId);
     this.shells.delete(playerId);
-    if (this.operational) this.updateOperationalObjectives();
+    if (this.operational && this.phase !== 'ended') this.updateOperationalObjectives();
   }
 
   act(role: Role | null, playerId: string, action: SimulationAction): TerminalResult | undefined {
@@ -183,17 +302,19 @@ export class SimulationMatch {
         access: {
           login: (target, identity, port) => this.login(playerId, role!, base, target, identity, port),
           logout: () => this.logout(playerId, base.id),
-          probe: (target, port, allowed) => {
-            const endpoint = target ?? this.network.getHost(this.network.service(dns).deviceId);
-            if (target && allowed) this.discover(playerId, role!, target);
-            if (port !== 53 || !target) this.logConnection(host, endpoint, port);
+          probe: (target, protocol, allowed) => {
+            if (allowed) this.discover(playerId, role!, target);
+            this.logConnection(host, target, protocol, protocol === 'icmp' ? 0 : 80);
           },
+          dnsProbe: (target, transport) => this.logConnection(host, target, 'dns', 53, transport),
+          discover: (target) => this.discover(playerId, role!, target),
           admin: (operation, args, user) => this.admin(host, role!, playerId, user, operation, args),
           canElevate: (name) => role === 'blue' || (!!shell && ['systemctl', 'portalctl'].includes(name)),
           canProbe: (target) => role === 'blue' ? target.id !== workstation : [workstation, 'web-01'].includes(target.id),
           fileEdited: (path) => {
-            if (role === 'blue' && ['/etc/ssh/sshd_config', '/etc/sudoers'].includes(path)) {
-              this.record(host.id, 'sshd', 'service', 'info', `Configuration file edited: ${path}`);
+            if (role === 'blue' && ['/etc/ssh/sshd_config', '/etc/sudoers', forwardingConfig].includes(path)) {
+              this.record(host.id, path === forwardingConfig ? 'journal-forwarding' : 'sshd',
+                'service', 'info', `Configuration file edited: ${path}`);
             }
           },
           recover: () => {
@@ -238,7 +359,10 @@ export class SimulationMatch {
     }
     const [name, address] = target.split('@');
     let remote: Host;
-    try { remote = this.network.resolveTarget(base.id, address); }
+    try {
+      remote = this.network.resolveTarget(base.id, address,
+        (server, transport) => this.logConnection(base, server, 'dns', 53, transport));
+    }
     catch (error) {
       if (!(error instanceof CommandError)) throw error;
       throw new CommandError('ssh: Virtual connection unavailable');
@@ -247,7 +371,7 @@ export class SimulationMatch {
     if (remote.id === workstation || (role === 'red' && remote.id !== 'web-01')) {
       throw new CommandError('ssh: Virtual connection unavailable');
     }
-    this.logConnection(base, remote, port);
+    this.logConnection(base, remote, 'ssh', port);
     if (role === 'red' && unit?.port === port && this.isAccessEndpointOnline(remote) &&
         accessRoutes.some(({ user, card }) => user === name && card === identity)) {
       this.attemptedAccessRoutes.add(identity);
@@ -322,10 +446,11 @@ export class SimulationMatch {
     this.recordObjective(this.incidents[1], 'All attempted access routes were blocked by verified defenses');
   }
 
-  private logConnection(source: Host, target: Host, port: number) {
-    for (const { host, direction, allowed } of this.network.firewallDecision(source.id, target, port)) {
+  private logConnection(source: Host, target: Host, protocol: ProbeProtocol, port: number,
+    transport: Transport = protocol === 'icmp' ? 'icmp' : 'tcp') {
+    for (const { host, direction, allowed } of this.network.firewallDecision(source.id, target, protocol, port, transport)) {
       if (host !== workstation) this.record(host, 'ufw', 'service', allowed ? 'info' : 'warning',
-        `[UFW ${allowed ? 'ALLOW' : 'BLOCK'}] ${direction} SRC=${source.interfaces[0].address} DST=${target.interfaces[0].address} PORT=${port || 'ICMP'}`);
+        `[UFW ${allowed ? 'ALLOW' : 'BLOCK'}] ${direction} SRC=${source.interfaces[0].address} DST=${target.interfaces[0].address} PORT=${port || 'ICMP'} PROTO=${transport.toUpperCase()}`);
     }
   }
 
@@ -348,6 +473,16 @@ export class SimulationMatch {
           return '';
         }
       }
+      if (unit === 'journal-forwarding' && ['start', 'restart', 'reload'].includes(action)) {
+        const service = this.network.service(host.id + '/' + unit);
+        if (action === 'reload' && service.startedAt === null) throw new CommandError(unit + '.service is inactive');
+        if (action === 'start' && service.startedAt !== null) return '';
+        this.network.reloadForwarder(host);
+        if (action === 'reload') {
+          this.record(host.id, unit, 'service', 'info', 'Forwarder configuration reloaded');
+          return '';
+        }
+      }
       if (role === 'red' && this.network.service(host.id + '/' + unit).startedAt !== null) {
         this.redStoppedUnits.add(host.id + '/' + unit);
       }
@@ -358,7 +493,8 @@ export class SimulationMatch {
         if (this.phase !== 'attack' || this.network.portalAccess !== 'standard') throw new CommandError('Portal change denied');
         const local = host.id === 'web-01' && action === 'maintenance' && (user.name === 'release' || root) && args.length === 1;
         const remote = host.id === workstation && action === 'request-maintenance' && args.length === 2 &&
-          this.knows(playerId, role, 'web-01') && this.network.resolveTarget(host.id, value).id === 'web-01' &&
+          this.knows(playerId, role, 'web-01') && this.network.resolveTarget(host.id, value,
+            (server, transport) => this.logConnection(host, server, 'dns', 53, transport)).id === 'web-01' &&
           this.network.available(workstation, portal);
         if (!local && !remote) throw new CommandError('Portal change denied');
         this.network.portalProfile = 'maintenance';
@@ -371,6 +507,11 @@ export class SimulationMatch {
       return this.managePortal(host.id, action);
     }
     if (!root || role !== 'blue') throw new CommandError('Operation requires a virtual administrator');
+    if (operation === 'resolverctl' && action === 'set' && args.length === 2) {
+      this.network.setResolver(host.id, value, this.now);
+      this.record(host.id, 'resolver', 'service', 'info', `Resolver updated to ${value}`);
+      return '';
+    }
     if (operation === 'ufw') {
       if (action === 'status' && (args.length === 1 || (args.length === 2 && value === 'verbose'))) {
         return host.firewall.status(value === 'verbose');
@@ -511,8 +652,9 @@ export class SimulationMatch {
 
   private record(deviceId: string | null, unit: string, kind: SimulationEvent['kind'],
     severity: SimulationEvent['severity'], message: string, privateEvent?: true) {
-    const collected = deviceId !== null && !privateEvent && this.network.available(deviceId, collector) &&
-      (!this.operational || (deviceId !== workstation && this.network.available(deviceId, deviceId + '/journal-forwarding')));
+    const collected = deviceId !== null && !privateEvent && (this.operational
+      ? this.network.forwardingStatus(deviceId) === 'connected'
+      : this.network.available(deviceId, collector));
     this.events.push({ id: this.nextEventId++, at: this.now, deviceId, unit, kind, severity,
       message, collected, ...(privateEvent && { private: true }) });
     if (this.events.length > logLimit) this.events.shift();

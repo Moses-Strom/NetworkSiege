@@ -132,4 +132,17 @@ describe('SessionManager', () => {
     
     expect(sessionManager.getActiveSessionCount()).toBe(2);
   });
+
+  it('rotates a credential without creating another identity or extending the session', () => {
+    const original = sessionManager.createSession();
+    const before = sessionManager.validateSession(original.credential);
+    const replacement = sessionManager.rotateSession(original.credential);
+    expect(replacement.playerId).toBe(original.playerId);
+    expect(replacement.credential).not.toBe(original.credential);
+    expect(sessionManager.validateSession(original.credential)).toBeNull();
+    expect(sessionManager.validateSession(replacement.credential)).toMatchObject({
+      playerId: original.playerId, expiresAt: before?.expiresAt,
+    });
+    expect(sessionManager.getActiveSessionCount()).toBe(1);
+  });
 });

@@ -1,0 +1,42 @@
+# Persistence operations and recovery
+
+## Configure the database
+
+Run one backend process per database on a local disk. Start it with the usual `npm --prefix backend start` or development command. The default file is `data/network-siege.sqlite` under the repository root. Set `SIEGE_DB_PATH` to override it. Relative paths resolve from the backend process's working directory, so use an absolute path for service deployments. The server creates a missing parent directory and initializes a new database. Set filesystem permissions or Windows ACLs so only the service account and administrators can read or modify it and the invitation directory.
+
+Use a separate database for each deployment mode. Private databases are also bound to their resolved `SIEGE_INVITES_FILE` path and exact `SIEGE_PRIVATE_ORIGIN`. This keeps a stored grant tied to the same marker directory and access policy. Start a database from a deployment with its original settings. Alpha 0.3 ran gameplay and credentials in memory, so it has no match database to import. Existing invitation manifests and their markers are still honored.
+
+## What SQLite stores
+
+The backend uses the SQLite module included with [Node.js 26](https://nodejs.org/api/sqlite.html). The database has an application ID and a schema version in SQLite's `user_version`. Migration 1 creates the four tables below. Pending schema migrations run in an exclusive transaction and set the version only as part of that transaction. Room and simulation snapshots have their own format versions. Future changes to their format or scenario semantics require a versioned migration.
+
+| Table | Stored data |
+| --- | --- |
+| `deployment` | Deployment mode, private manifest path, and HTTPS origin |
+| `sessions` | Player and credential association, SHA-256 credential hash, original creation and expiration times, and revocation status |
+| `invite_grants` | Unique consumed invitation hash, session identity, invitation expiry, room scope, and permission to create that room |
+| `rooms` | Room ID, owner reference, checksummed snapshot, seed and match settings, ordered roster, and phase |
+
+The simulation snapshot contains absolute deadlines, hosts and interfaces, virtual filesystem entries and permissions, account state, applied SSH configuration, services and dependencies, routing policy, DNS records, firewall rule order and defaults, effective journal forwarder destinations, local and collected log state, terminal working directories and virtual SSH sessions, visibility discoveries, objectives, and uptime counters. The server validates shapes and cross-references and reattaches shell state to restored hosts and accounts. The scenario constructor provides the known topology and behavior for the format version. The snapshot supplies the actual modified state, including staged configuration files that can differ from the settings currently in effect.
+
+Sockets, presence, pending browser requests, local terminal scrollback and drafts, and per-connection or in-memory request budgets are transient. Every restored player initially appears disconnected. Valid sessions restore existing membership and role. The original browser credential remains in the browser's session storage. A closed tab or a different profile may lack that credential.
+
+## Commit and recovery guarantees
+
+- SQLite uses prepared statements, foreign-key checks, exclusive locking, and a rollback journal with `synchronous=FULL`. A room change and its associated timers, objective outcomes, counters, and retained events commit in the same row update before a successful reply or broadcast. A storage write failure stops the process before it can acknowledge or project the failed change. When a process dies after commit and before a reply arrives, the browser sees the committed result after reconnecting. The client does not resend an interrupted command automatically.
+- At startup, the backend checks the database and validates recovered records before listening. It then advances each room through elapsed transitions using the server wall clock, from the stored clocks to the original deadline at most. Uptime during downtime is computed against the evolving virtual state. Synchronize the host clock for accurate deadlines and session expiry. Scoring is derived from durable incident outcomes and accumulated availability. Monotonic event IDs and persisted outcomes keep completed objectives and phase events from being awarded or emitted twice.
+- Invitation redemption first creates and flushes an exclusive `.used` marker. Where directory flushing is supported, the backend also flushes the directory entry. SQLite commits consumption, the session and its grant together. If a process dies after creating the marker and before the commit, the token remains spent and no partial grant is usable. A restart or lost network reply after the commit may require a replacement invitation if the browser never received the credential. Keep legacy markers. A recorded SQLite consumption independently rejects reuse.
+- Private access still requires the configured HTTPS origin policy, a valid session or approved invitation, and the stored room grant. Once the backend observes a `.revoked` marker for a redeemed invitation, it records the session revocation in SQLite. Keep all revocation markers, including those for invitations that have never been redeemed. Normal restarts preserve expiration and revocation. Only credential hashes are kept in SQLite. Room state still passes through each role's existing projection.
+
+## Size and retention
+
+Writes are scoped to the affected room. Polls and pure clock or uptime samples do not require a write because the simulation can replay those samples. A terminal action that changes state is committed synchronously before its reply. Existing command-rate limits, filesystem and firewall limits, and the 200-event timeline bound most snapshot growth. Local journal files and the central timeline retain the simulation's existing limits. SQLite reuses freed pages. Database files, expired identity records, and rooms whose players never return can accumulate over time. There is no automatic archival or room expiration. An explicit final leave closes and removes a room, and an open ended room continues to show its debrief. Historical full replay and administrator reassignment of an expired player's seat are outside this release.
+
+## Back up and restore
+
+1. Stop the backend cleanly and confirm the process exited. Use Ctrl+C for an interactive server. If the previous process was killed and a hot rollback journal remains, start the backend against the original file and stop it cleanly before taking an offline copy. Keep the journal with the original database until SQLite recovers it.
+2. Create a new restricted, timestamped backup directory. Copy the closed database file into it along with the private manifest and all sibling `.used` and `.revoked` markers if applicable. Use a fresh directory for each backup. Record the deployment mode, absolute private manifest path, HTTPS origin, and backend version.
+3. For restoration, leave the source files and backup intact. Copy the database from the backup to a new path and set `SIEGE_DB_PATH` to that copy. For private mode, keep the original manifest path and origin. Preserve all newer redemption and revocation markers alongside the restored manifest. Keep the current manifest if its newer entries should still be available. Before opening a restored private deployment, revoke any credentials issued after the backup that should no longer work and verify the effective marker set. A backup only contains guest credential changes through its capture time.
+4. Start one backend against the recovery copy and verify startup and an authorized reconnect. A restored backup replays deadlines using the current time. Changes after the backup are lost in that copy. Keep the original database until you verify the recovered rooms and access policy.
+
+If startup fails, record the diagnostic and check the configured path, file and directory permissions, deployment settings, other backend processes, and database version. A checksum failure, incompatible version, invalid cross-reference, or failed SQLite check stops startup. Preserve the database and any journal, then recover from a verified copy or use the compatible backend version. Database contents include hidden match information and authorization records. Treat database files, rollback journals, and backups as private operational data.

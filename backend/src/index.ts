@@ -4,9 +4,10 @@ import { Server, Socket } from 'socket.io';
 import path from 'path';
 import { z } from 'zod';
 import { MatchConfigSchema, RoleSchema, SimulationActionSchema } from '../../shared';
-import { MatchManager, validatePlayerAuthorization } from './matchManager';
+import { clearAllMatchRooms, MatchManager, validatePlayerAuthorization } from './matchManager';
 import { SessionManager } from './sessionManager';
-import { PrivateAccess } from './privateAccess';
+import { PrivateAccess, readInvitations } from './privateAccess';
+import { Persistence } from './persistence';
 
 const nonblank = z.string().refine((value) => value.trim().length > 0);
 const roomRequest = z.object({ roomId: z.string().max(256).pipe(nonblank), credential: nonblank });
@@ -20,34 +21,59 @@ const roleRequest = roomRequest.extend({ playerId: nonblank, role: RoleSchema })
 
 const mode = process.env.SIEGE_MODE ?? 'development';
 const host = process.env.SIEGE_HOST || '127.0.0.1';
-const inviteFile = process.env.SIEGE_INVITES_FILE;
+const configuredInviteFile = process.env.SIEGE_INVITES_FILE;
 const privateOrigin = process.env.SIEGE_PRIVATE_ORIGIN;
 if (mode !== 'development' && mode !== 'lan' && mode !== 'private') {
   throw new Error('SIEGE_MODE must be development, lan, or private');
 }
-if (mode !== 'private' && (inviteFile !== undefined || privateOrigin !== undefined)) {
+if (mode !== 'private' && (configuredInviteFile !== undefined || privateOrigin !== undefined)) {
   throw new Error('Invitation settings require SIEGE_MODE=private');
 }
 if (mode === 'development' && host !== '127.0.0.1' && host !== '::1') {
   throw new Error('Development mode requires a loopback bind address');
 }
 
-let privateAccess: PrivateAccess | undefined;
-const sessionManager = new SessionManager((playerId) => mode !== 'private' || privateAccess?.approved(playerId) === true);
-if (mode === 'private') {
-  if (!inviteFile || !privateOrigin) throw new Error('Private access requires an invite file and HTTPS origin');
+function privateDeployment() {
+  if (mode !== 'private') return undefined;
+  if (!configuredInviteFile || !privateOrigin) throw new Error('Private access requires an invite file and HTTPS origin');
   if (host !== '127.0.0.1') throw new Error('Private HTTPS proxy mode requires 127.0.0.1');
-  privateAccess = new PrivateAccess(inviteFile, privateOrigin, sessionManager);
+  const file = path.resolve(configuredInviteFile);
+  return { file, origin: privateOrigin, invitations: readInvitations(file, privateOrigin) };
 }
+
+const privateSettings = privateDeployment();
+const serving = require.main === module;
+const configuredDbPath = process.env.SIEGE_DB_PATH;
+if (serving && configuredDbPath !== undefined && !configuredDbPath.trim()) {
+  throw new Error('SIEGE_DB_PATH must point to a database file');
+}
+const dbFile = path.resolve(configuredDbPath ?? path.join(__dirname, '../../data/network-siege.sqlite'));
+const storage = serving ? new Persistence(dbFile, JSON.stringify([mode, privateSettings?.file, privateSettings?.origin])) : undefined;
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: privateAccess?.origin ?? '*', methods: ['GET', 'POST'] }
+  cors: { origin: privateSettings?.origin ?? '*', methods: ['GET', 'POST'] }
 });
 
-privateAccess?.install(io);
-const matchManager = new MatchManager(io, sessionManager);
+let privateAccess: PrivateAccess | undefined;
+let sessionManager: SessionManager;
+let matchManager: MatchManager;
+try {
+  sessionManager = new SessionManager((id) => mode !== 'private' || privateAccess?.approved(id) === true, storage);
+  if (privateSettings) {
+    privateAccess = new PrivateAccess(privateSettings.file, privateSettings.origin, privateSettings.invitations,
+      sessionManager, storage);
+  }
+  if (storage && !privateAccess && storage.loadGrants().length) throw new Error('Unexpected grants in a public database');
+  privateAccess?.install(io);
+  matchManager = new MatchManager(io, sessionManager, Date.now, storage,
+    (id, room) => mode !== 'private' || privateAccess?.roomGranted(id, room) === true);
+} catch (error) {
+  if (!storage) throw error;
+  storage.close();
+  throw new Error(`Cannot recover Network Siege state at ${dbFile}: ${(error as Error).message}`);
+}
 
 const health = { message: 'Network Siege Backend is running', status: 'healthy' };
 app.get('/', (req, res, next) => {
@@ -163,7 +189,25 @@ io.on('connection', (socket) => {
     ({ roomId, action }) => matchManager.simulationAction(socket, roomId, action));
 });
 
-if (require.main === module) {
+if (serving) {
+  storage?.failOnWriteError((error) => {
+    // Abort before a failed update can be acknowledged or uncommitted state can be projected.
+    console.error(`Network Siege database write failed at ${dbFile}: ${(error as Error).message}`);
+    process.exit(1);
+  });
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearAllMatchRooms();
+    void io.close().then(() => storage?.close()).catch((error: Error) => {
+      console.error('Network Siege shutdown failed: ' + error.message);
+      process.exitCode = 1;
+    });
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  if (process.platform === 'win32') process.on('SIGBREAK', shutdown);
   const port = Number(process.env.PORT || 3001);
   server.listen(port, host, () => {
     const address = server.address();

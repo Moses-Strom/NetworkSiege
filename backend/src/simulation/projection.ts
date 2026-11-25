@@ -16,19 +16,23 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
   const devices: SimulationSnapshot['devices'] = hosts.map((host) => {
     const services = [...network.services.values()].filter((unit) => unit.deviceId === host.id)
       .filter((unit) => details || unit.id === portal)
-      .map((unit) => ({
-        unit: unit.unit, port: unit.port, running: unit.startedAt !== null,
-        available: network.available(details
-          ? match.operational ? network.required.find(({ id }) => id === unit.id)?.from ?? host.id : host.id
-          : external, unit.id)
-      }));
+      .map((unit) => {
+        const required = details && match.operational && network.required.find(({ id }) => id === unit.id);
+        return {
+          unit: unit.unit, port: unit.port, running: unit.startedAt !== null,
+          available: required ? network.requiredAvailable(required.from, unit.id)
+            : network.available(details ? host.id : external, unit.id)
+        };
+      });
     const status = !host.online ? 'offline' : services.some((unit) => !unit.available) ? 'degraded' : 'operational';
     return {
       id: host.id, name: host.id, interfaces: host.interfaces.map((iface) => ({ ...iface })), status,
       ...(details && { os: host.os.name, services }),
       ...(!ended && (blue || (match.operational && red && host.id === workstation)) &&
         { terminal: match.operational ? match.console(playerId, host.id) : { user: operator.name, cwd: match.cwd(playerId, host.id) } }),
-      ...(match.operational && blue && !ended && { firewall: host.firewall.status(true) })
+      ...(match.operational && blue && !ended && {
+        firewall: host.firewall.status(true), forwarding: network.forwardingStatus(host.id)
+      })
     };
   });
   const links: SimulationSnapshot['links'] = [];

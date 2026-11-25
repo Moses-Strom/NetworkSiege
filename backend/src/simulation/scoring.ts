@@ -1,21 +1,44 @@
+import { z } from 'zod';
 import type { RequiredServiceStatus } from '../../../shared';
 import { VirtualNetwork } from './network';
+import { checkedMap, timestamp } from './snapshotValidation';
+
+const snapshot = z.object({
+  observedMs: timestamp,
+  availableMs: z.array(z.tuple([z.string(), timestamp])),
+}).strict();
 
 export class Availability {
   private readonly availableMs = new Map<string, number>();
   private observedMs = 0;
 
+  snapshot() {
+    return { observedMs: this.observedMs, availableMs: [...this.availableMs] };
+  }
+
+  restore(value: unknown, network: VirtualNetwork, expectedMs: number) {
+    const state = snapshot.parse(value);
+    const available = checkedMap(state.availableMs);
+    if (state.observedMs !== expectedMs || [...available].some(([id, ms]) =>
+      ms > expectedMs || !network.required.some((service) => service.id === id))) {
+      throw new Error('Invalid service availability counters');
+    }
+    this.observedMs = state.observedMs;
+    this.availableMs.clear();
+    for (const [id, ms] of available) this.availableMs.set(id, ms);
+  }
+
   advance(network: VirtualNetwork, elapsedMs: number) {
     if (elapsedMs <= 0) return;
     this.observedMs += elapsedMs;
     for (const { id, from } of network.required) {
-      if (network.available(from, id)) this.availableMs.set(id, (this.availableMs.get(id) ?? 0) + elapsedMs);
+      if (network.requiredAvailable(from, id)) this.availableMs.set(id, (this.availableMs.get(id) ?? 0) + elapsedMs);
     }
   }
 
   status(network: VirtualNetwork): RequiredServiceStatus[] {
     return network.required.map(({ id, from, name }) => {
-      const available = network.available(from, id);
+      const available = network.requiredAvailable(from, id);
       const availableMs = this.availableMs.get(id) ?? 0;
       return {
         id, name, available, availableMs, observedMs: this.observedMs,

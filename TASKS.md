@@ -7,7 +7,7 @@ Alpha 0.2 extends the Small Business Portal exercise. The [README](README.md#alp
 ## Verified existing pieces
 
 - [x] Express/Socket.IO server construction, a basic HTTP route, and explicit loopback startup exist (backend/src/index.ts).
-- [x] Guest credential creation, hash storage, validation, expiry, and revocation exist (backend/src/sessionManager.ts); rotation is broken.
+- [x] Guest credential creation, hash storage, validation, expiry, revocation, and identity-preserving rotation exist (backend/src/sessionManager.ts).
 - [x] Authenticated room creation, ownership, and a lobby member lifecycle exist (backend/src/matchManager.ts).
 - [x] Shared domain schemas and lobby snapshot types exist (shared/src/types.ts). Lobby handlers consume the role and configuration schemas.
 - [x] React uses the TypeScript lobby entry at frontend/src/App.tsx. The local map, device, and event prototypes remain in frontend/src/components.
@@ -40,10 +40,10 @@ Alpha 0.2 extends the Small Business Portal exercise. The [README](README.md#alp
 - [x] Remove membership on leave, transfer ownership to the longest-standing remaining member when the owner leaves, and close the room when its last member leaves.
 - [x] Track disconnects and let an authenticated reconnect replace the socket while preserving role and readiness.
 - [x] Exercise actual disconnect/reconnect, stale-room avoidance after leaving, duplicate sockets, revoked/expired credentials, and restored role/readiness with real Socket.IO clients.
-- [ ] Repair credential rotation while preserving identity; current method revokes the old token then creates a different player and throws.
+- [x] Rotate credentials while preserving identity and the original expiration. Restart tests reject the old credential and accept the replacement until the deadline.
 - [x] Publish role-filtered gameplay views through authenticated room sockets. Real client tests cover isolated concurrent rooms, spectator read-only access, payload verification, replacement sockets, and reconnection with the current gameplay state.
 - [x] Require expiring, single-use invitations in private HTTPS mode. Real Socket.IO and browser checks cover room scope, host-only creation, reconnect, invitation reuse, socket replacement, and revoked access.
-- [ ] Add session/room cleanup and SQLite persistence/restart recovery after the live multiplayer flow works.
+- [ ] Define retention and administrative cleanup for expired identities and rooms whose players never return.
 
 ## Alpha 0.1 baseline
 
@@ -66,4 +66,23 @@ Alpha 0.2 extends the Small Business Portal exercise. The [README](README.md#alp
 - [x] Verify the production build with Red and Blue Chrome sessions at 1280 and 390 pixels plus a separate lobby. The test covered hidden topology, discovery, virtual SSH, a dependency outage, investigation, recovery, firewall denial, and the debrief. A separate browser run verified invite-only access and WebSocket upgrades over local HTTPS.
 - [ ] Verify deployment from a second LAN device and through Tailscale Serve on a configured private tailnet.
 - [ ] Add wider scenario variation and extend verified exhaustion beyond the remote-access objective.
-- [ ] Add durable event storage, full replay, and restart recovery. The current debrief uses the retained in-memory event timeline.
+- [ ] Add full replay and long-term event history beyond the existing retained timeline.
+
+## Alpha 0.3 operational batch
+
+- [x] Use virtual resolver settings and ordered transport-specific firewall rules for DNS queries, discovery, firewall telemetry, and the required DNS availability check.
+- [x] Add virtual listener inspection and permission-checked group ownership changes.
+- [x] Add deterministic Beginner, Intermediate, and Advanced profiles for Small Business Portal. Verify seed reproduction, coverage variation, Advanced segmentation, and different starting access conditions.
+- [x] Validate and apply staged forwarding settings and show per-host forwarding status to authorized Blue players. Verify local evidence, separate collector and feed health, and collection recovery without backfill.
+- [x] Exercise role filtering and isolation with real Socket.IO clients. Verify the production browser workflow at 1280 and 390 pixels, including seeded room setup, monitoring, and reload.
+- [ ] Extend the networking model with multi-interface address selection, editable routes, and additional service dependencies.
+- [ ] Add a second business environment and broader objective progression. The three profiles use the existing Small Business Portal objectives.
+- [ ] Extend competition history and team coordination after Alpha 0.4A.
+
+## Alpha 0.4A durable match recovery
+
+- [x] Persist validated sessions, grants, ordered rosters, and versioned simulation snapshots with SQLite. Check database identity, integrity, and deployment settings before serving.
+- [x] Recover multiple rooms across forced backend process exits with real Socket.IO clients. Cover preparation, attack, completed debriefs, deadlines elapsed during downtime, original roles and readiness, forwarding, firewall rules, virtual SSH, retained events, and score idempotence.
+- [x] Verify expiration and revocation on restart, legacy invitation markers, and atomic SQLite recovery when invitation redemption is interrupted before commit.
+- [x] Verify browser reconnection without refresh using two separate Chrome sessions at 1280 and 390 pixels. Both regained their original identities and roles. Red recovered its SSH context and Blue recovered its forwarding state.
+- [x] Document deployment binding, durability, backup and recovery, and known limits. See [persistence operations and recovery](docs/PERSISTENCE.md).

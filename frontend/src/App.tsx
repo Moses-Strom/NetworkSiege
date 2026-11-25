@@ -7,11 +7,14 @@ import './App.css';
 const roles: Role[] = ['red', 'blue', 'spectator'];
 const roleLabels = { red: 'Red team', blue: 'Blue team', spectator: 'Spectator' };
 const phaseLabels = { lobby: 'Lobby', preparation: 'Preparation', attack: 'Attack', ended: 'Ended' };
+const difficultyLabels = {
+  beginner: 'Beginner', intermediate: 'Intermediate', advanced: 'Advanced', normal: 'Normal', hard: 'Hard'
+};
 const defaultSettings: RoomSnapshot['settings'] = {
   maxRedPlayers: 2,
   maxBluePlayers: 2,
   maxSpectators: 2,
-  difficulty: 'normal',
+  difficulty: 'intermediate',
   durationMinutes: 30,
 };
 
@@ -30,13 +33,15 @@ function RoomEntry({ lobby }: { lobby: ReturnType<typeof useLobby> }) {
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    const difficulty = fields.get('difficulty');
+    const seed = String(fields.get('seed') ?? '').trim();
     const config: MatchConfig = {
       maxRedPlayers: Number(fields.get('red')),
       maxBluePlayers: Number(fields.get('blue')),
       maxSpectators: Number(fields.get('spectators')),
-      difficulty: fields.get('difficulty') === 'hard' ? 'hard' : 'normal',
+      difficulty: difficulty === 'beginner' || difficulty === 'advanced' ? difficulty : 'intermediate',
       durationMinutes: Number(fields.get('duration')),
-      seed: randomHex(16),
+      seed: seed || randomHex(16),
       ruleset: 'operational',
       ...(fields.get('preparation') && { preparationSeconds: Number(fields.get('preparation')) }),
     };
@@ -77,10 +82,12 @@ function RoomEntry({ lobby }: { lobby: ReturnType<typeof useLobby> }) {
                 <label>Preparation (seconds)<input name="preparation" type="number" min="5" max="3600" placeholder="Automatic" /></label>
                 <label>Difficulty
                   <select name="difficulty" defaultValue={defaultSettings.difficulty}>
-                    <option value="normal">Normal</option>
-                    <option value="hard">Hard</option>
+                    <option value="beginner">Beginner</option>
+                    <option value="intermediate">Intermediate</option>
+                    <option value="advanced">Advanced</option>
                   </select>
                 </label>
+                <label>Scenario seed (optional)<input name="seed" maxLength={128} autoComplete="off" /></label>
               </div>
               <button className="primary" type="submit">Create room</button>
             </fieldset>
@@ -154,7 +161,7 @@ function Room({ lobby, snapshot }: { lobby: ReturnType<typeof useLobby>; snapsho
       <dl className="room-summary panel">
         <div><dt>Phase</dt><dd>{phaseLabels[phase]}</dd></div>
         <div><dt>Owner</dt><dd>{owner?.name ?? 'Guest ' + ownerPlayerId.slice(0, 8)}</dd></div>
-        <div><dt>Difficulty</dt><dd>{settings.difficulty === 'hard' ? 'Hard' : 'Normal'}</dd></div>
+        <div><dt>Difficulty</dt><dd>{difficultyLabels[settings.difficulty]}</dd></div>
         <div><dt>Duration</dt><dd>{settings.durationMinutes} min</dd></div>
         {settings.preparationSeconds !== undefined && <div><dt>Preparation</dt><dd>{settings.preparationSeconds} s</dd></div>}
       </dl>

@@ -112,6 +112,14 @@ it('restores the Alpha 0.2 remote shell on a new socket and keeps its private st
       actor.client.emit('simulation-action', { ...roomRequest(actor, room), action: { kind: 'terminal', deviceId, command } });
       return reply;
     };
+    await expect(send(red, 'red-01', 'sudo resolverctl set 198.51.100.99'))
+      .resolves.toMatchObject({ result: { exitCode: 1 } });
+    const blueHealth = next(blue.client, 'simulation-snapshot') as Promise<SimulationSnapshot>;
+    const redHealth = next(red.client, 'simulation-snapshot') as Promise<SimulationSnapshot>;
+    await expect(send(blue, 'web-01', 'sudo systemctl stop journal-forwarding'))
+      .resolves.toMatchObject({ result: { exitCode: 0 } });
+    expect((await blueHealth).devices.find(({ id }) => id === 'web-01')?.forwarding).toBe('stopped');
+    expect((await redHealth).devices.every(({ forwarding }) => forwarding === undefined)).toBe(true);
     time = prep.phaseEndsAt + 1;
     await expect(send(red, 'red-01', 'dig portal.siege.test')).resolves.toMatchObject({ result: { exitCode: 0 } });
     await expect(send(red, 'red-01', 'ssh -i support-card support@portal.siege.test'))
