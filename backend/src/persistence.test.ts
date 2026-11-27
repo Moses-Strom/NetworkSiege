@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Socket } from '../../frontend/node_modules/socket.io-client';
-import type { HistoricalMatch, MatchConfig, MatchHistoryPage, Role, RoomSnapshot, SimulationReply, SimulationSnapshot } from '../../shared';
+import type { HistoricalMatch, MatchConfig, MatchHistoryPage, Role, RoomSnapshot, SimulationAction, SimulationReply, SimulationSnapshot, TeamOperationsAction, TeamRecordFields } from '../../shared';
 import { Persistence } from './persistence';
 import { SessionManager } from './sessionManager';
+import { runArchiveMaintenance } from './archiveMaintenance';
 
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
 const { io }: typeof import('../../frontend/node_modules/socket.io-client') = require('../../frontend/node_modules/socket.io-client');
@@ -62,6 +63,10 @@ beforeEach(() => {
         fs.writeFileSync(process.env.TEST_CRASH_ARCHIVE, 'before archive commit');
         process.kill(process.pid, 'SIGKILL');
       }
+      if (this.sourceSQL.includes('UPDATE sessions SET credential_hash = ?, expires_at = ?') && process.env.TEST_CRASH_RECOVERY) {
+        fs.writeFileSync(process.env.TEST_CRASH_RECOVERY, 'after recovery commit');
+        process.kill(process.pid, 'SIGKILL');
+      }
       return result;
     };
   `);
@@ -83,7 +88,7 @@ function launch(overrides: NodeJS.ProcessEnv = {}) {
     env: { ...process.env, SIEGE_HOST: '127.0.0.1', SIEGE_MODE: 'development',
       SIEGE_INVITES_FILE: undefined, SIEGE_PRIVATE_ORIGIN: undefined, PORT: '0', SIEGE_DB_PATH: database,
       TEST_CLOCK: clock, TEST_FAIL_WRITE: failWrite, TEST_CRASH_REDEMPTION: undefined,
-      TEST_CRASH_ARCHIVE: undefined, ...overrides },
+      TEST_CRASH_ARCHIVE: undefined, TEST_CRASH_RECOVERY: undefined, ...overrides },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     timeout: 20000,
   });
@@ -119,17 +124,20 @@ async function kill() {
   clients.clear();
 }
 
-function next<T>(socket: Socket, event: string): Promise<T> {
+function next<T>(socket: Socket, event: string, accept: (value: T) => boolean = () => true): Promise<T> {
+  const timeout = new Error('Timed out waiting for ' + event);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       socket.off(event, finish);
-      reject(new Error('Timed out waiting for ' + event));
+      reject(timeout);
     }, 5000);
     function finish(value: T) {
+      if (!accept(value)) return;
       clearTimeout(timer);
+      socket.off(event, finish);
       resolve(value);
     }
-    socket.once(event, finish);
+    socket.on(event, finish);
   });
 }
 
@@ -147,8 +155,8 @@ async function connected(url: string, auth: object = {}) {
   return socket;
 }
 
-function call<T>(socket: Socket, event: string, payload: object, reply: string): Promise<T> {
-  const result = next<T>(socket, reply);
+function call<T>(socket: Socket, event: string, payload: object, reply: string, accept?: (value: T) => boolean): Promise<T> {
+  const result = next<T>(socket, reply, accept);
   socket.emit(event, payload);
   return result;
 }
@@ -163,15 +171,16 @@ function request(player: Player, roomId: string) {
   return { roomId, credential: player.credential };
 }
 
-async function room(red: Player, blue: Player, roomId: string, settings = config, additionalBlue?: Player) {
+async function room(red: Player, blue: Player, roomId: string, settings = config, additionalBlue?: Player, observer?: Player) {
   await call(red.socket, 'create-room', { ...request(red, roomId), config: settings }, 'room-created');
   const roster: [Player, Role, string][] = [[red, 'red', 'Red Operator'], [blue, 'blue', 'Blue Operator']];
   if (additionalBlue) roster.push([additionalBlue, 'blue', 'Blue Teammate']);
+  if (observer) roster.push([observer, 'spectator', 'Observer']);
   for (const [player, role, playerName] of roster) {
     const payload = request(player, roomId);
     await call(player.socket, 'join-room', { ...payload, playerName }, 'room-snapshot');
     await call(player.socket, 'set-player-role', { ...payload, playerId: player.playerId, role }, 'room-snapshot');
-    await call(player.socket, 'set-ready', { ...payload, playerId: player.playerId, isReady: true }, 'room-snapshot');
+    if (role !== 'spectator') await call(player.socket, 'set-ready', { ...payload, playerId: player.playerId, isReady: true }, 'room-snapshot');
   }
   const view = next<SimulationSnapshot>(red.socket, 'simulation-snapshot');
   await call(red.socket, 'start-match', request(red, roomId), 'room-snapshot');
@@ -204,6 +213,546 @@ async function terminal(player: Player, roomId: string, deviceId: string, comman
   expect(result?.exitCode).toBe(0);
   return result!;
 }
+
+const teamAction = (fields: TeamRecordFields, edit?: TeamOperationsAction['edit']): TeamOperationsAction =>
+  ({ kind: 'team-operation', requestId: randomBytes(16).toString('hex'), fields, edit });
+
+function saveOperation(player: Player, roomId: string, matchId: string, action: TeamOperationsAction, event = 'simulation-reply') {
+  return call<SimulationReply & { message?: string }>(player.socket, 'simulation-action',
+    { ...request(player, roomId), matchId, action }, event);
+}
+
+it.each([undefined, 'corporate-enterprise', 'e-commerce'] as const)(
+  'coordinates real teammates with durable, conflict-safe records in %s', async (scenario) => {
+    let url = await start();
+    let red = await authenticate(url);
+    let blue = await authenticate(url);
+    let teammate = await authenticate(url);
+    const outsider = await authenticate(url);
+    const outsideBlue = await authenticate(url);
+    const observer = await authenticate(url);
+    const roomId = 'operations';
+    const { matchId } = await room(red, blue, roomId, { ...config, scenario, maxBluePlayers: 2, maxSpectators: 1 }, teammate, observer);
+    const outside = await room(outsider, outsideBlue, 'separate');
+    const save = (player: Player, action: TeamOperationsAction, reply?: string) =>
+      saveOperation(player, roomId, matchId!, action, reply);
+    const viewBefore = await readView(blue, roomId);
+    const fields = { kind: 'task', title: 'Verify service reachability', description: 'Use the virtual health view.',
+      status: 'Not started', priority: 'High', deviceId: 'web-01', assignee: teammate.playerId } as const;
+    const create = teamAction(fields);
+    await expect(save(red, teamAction(fields), 'error')).resolves.toHaveProperty('message');
+    await expect(save(red, teamAction({ ...fields, assignee: red.playerId }), 'error')).resolves.toHaveProperty('message');
+    await expect(save(outsideBlue, create, 'error')).resolves.toHaveProperty('message');
+    const received = next<SimulationSnapshot>(teammate.socket, 'simulation-snapshot');
+    const created = await save(blue, create);
+    expect(created.teamOperation).toMatchObject({ status: 'saved', record: { id: create.requestId, revision: 1, assignee: teammate.playerId } });
+    expect((await received).teamOperations?.records).toContainEqual(created.teamOperation?.record);
+    expect((await save(blue, create)).teamOperation).toEqual(created.teamOperation);
+    const id = create.requestId;
+    const update = { id, expectedRevision: 1 };
+    const editOne = teamAction({ ...fields, status: 'Completed' }, update);
+    const editTwo = teamAction({ ...fields, description: 'Independent edit' }, update);
+    const replies = await Promise.all([save(blue, editOne), save(teammate, editTwo)]);
+    expect(replies.map(({ teamOperation }) => teamOperation?.status).sort()).toEqual(['conflict', 'saved']);
+    expect(replies[0].teamOperation?.record).toEqual(replies[1].teamOperation?.record);
+    await expect(save(red, editOne, 'error')).resolves.toMatchObject({ message: 'Team record is unavailable' });
+    await expect(save(observer, create, 'error')).resolves.toMatchObject({ message: 'Team Operations is unavailable' });
+    expect((await readView(observer, roomId)).teamOperations).toBeUndefined();
+    await expect(saveOperation(outsideBlue, 'separate', outside.matchId!, editOne, 'error'))
+      .resolves.toMatchObject({ message: 'Team record is unavailable' });
+
+    const evidence = ['device/web-01', 'task/' + id];
+    if (scenario === 'e-commerce') {
+      await terminal(blue, roomId, 'db-01', 'sudo systemctl stop catalog-db');
+      const alert = (await readView(blue, roomId)).detectionAlerts?.find(({ rule }) => rule === 'service-outages');
+      expect(alert).toBeDefined();
+      evidence.push('alert/' + alert!.id);
+      await expect(save(red, teamAction({ kind: 'investigation', title: 'Unauthorized alert', description: '', status: 'Open',
+        severity: 'High', notes: '', resolution: '', evidenceKeys: ['alert/' + alert!.id] }), 'error'))
+        .resolves.toMatchObject({ message: 'Evidence is unavailable' });
+    }
+    const incident = { kind: 'investigation', title: 'Review service health', description: 'Check the monitoring timeline',
+      status: 'Open', severity: 'High', notes: '', resolution: '', evidenceKeys: evidence } as const;
+    await expect(save(blue, teamAction({ ...incident, evidenceKeys: ['device/nonexistent'] }), 'error'))
+      .resolves.toMatchObject({ message: 'Evidence is unavailable' });
+    const investigation = teamAction({ ...incident, evidenceKeys: evidence });
+    expect((await save(blue, investigation)).teamOperation?.record).toMatchObject({
+      evidence: expect.arrayContaining(evidence.map((key) => expect.objectContaining({ key }))),
+    });
+    const resolve = teamAction({ ...incident, status: 'Resolved', assignee: blue.playerId, notes: 'Reviewed virtual health',
+      resolution: 'Recorded our verification', evidenceKeys: evidence }, { id: investigation.requestId, expectedRevision: 1 });
+    expect((await save(teammate, resolve)).teamOperation?.record).toMatchObject({ status: 'Resolved', revision: 2, resolvedAt: epoch });
+    const note = teamAction({ kind: 'note', title: 'Preparation', description: 'Check the recorded observations', pinned: true, deviceId: 'web-01' });
+    await save(teammate, note);
+    const discovery = teamAction({ kind: 'discovery', title: 'Known portal', description: 'Team observation', targetKey: 'device/web-01' });
+    await save(blue, discovery);
+    const redTask = teamAction({ kind: 'task', title: 'Review exercise assignment', description: '', status: 'In progress', priority: 'Normal',
+      assignee: red.playerId, deviceId: 'red-01' });
+    await save(red, redTask);
+    expect((await readView(red, roomId)).teamOperations?.records.map(({ id }) => id)).toEqual([redTask.requestId]);
+    const live = await readView(blue, roomId);
+    expect(live.score).toEqual(viewBefore.score);
+    expect(live.teamOperations?.records).toHaveLength(4);
+    teammate.socket.disconnect();
+    teammate = (await restore(url, teammate, 'blue')).player;
+    expect((await readView(teammate, roomId)).teamOperations).toEqual(live.teamOperations);
+    await call(teammate.socket, 'leave-room', request(teammate, roomId), 'room-left');
+    expect((await readView(blue, roomId)).teamOperations).toEqual(live.teamOperations);
+    await kill();
+    url = await start();
+    blue = (await restore(url, blue, 'blue')).player;
+    red = (await restore(url, red, 'red')).player;
+    const spectator = (await restore(url, observer, 'spectator')).player;
+    expect((await readView(blue, roomId)).teamOperations).toEqual(live.teamOperations);
+    expect((await save(blue, create)).teamOperation).toMatchObject({ status: 'saved', record: { revision: 2 } });
+
+    time(61_000);
+    expect((await readView(blue, roomId)).phase).toBe('ended');
+    await expect(save(blue, note, 'error')).resolves.toMatchObject({ message: 'The match has ended' });
+    expect((await historicalMatch(blue, roomId, matchId!)).view.teamOperations).toEqual(live.teamOperations);
+    expect((await historicalMatch(red, roomId, matchId!)).view.teamOperations?.records).toHaveLength(1);
+    expect((await historicalMatch(spectator, roomId, matchId!)).view.teamOperations).toBeUndefined();
+    const lobby = await call<RoomSnapshot>(red.socket, 'prepare-rematch',
+      { ...request(red, roomId), matchId, settings: { difficulty: 'beginner', durationMinutes: 1, seed: 'operations-repeat' } }, 'room-snapshot',
+      (snapshot) => snapshot.phase === 'lobby' && snapshot.matchId !== matchId);
+    for (const player of [red, blue]) await call<RoomSnapshot>(player.socket, 'set-ready', {
+      ...request(player, roomId), matchId: lobby.matchId, playerId: player.playerId, isReady: true,
+    }, 'room-snapshot', ({ players }) => players.some(({ id, isReady }) => id === player.playerId && isReady));
+    const restarted = next<SimulationSnapshot>(red.socket, 'simulation-snapshot');
+    red.socket.emit('start-match', { ...request(red, roomId), matchId: lobby.matchId });
+    await expect(restarted).resolves.toMatchObject({ matchId: lobby.matchId, phase: 'preparation' });
+    expect((await readView(blue, roomId)).teamOperations).toEqual({ records: [], history: [] });
+    await expect(save(blue, editOne, 'error')).resolves.toMatchObject({ message: 'This request belongs to a different match' });
+  }, 30000);
+
+it('plays, restores, archives and rematches Corporate Enterprise with real clients', async () => {
+  let url = await start();
+  let red = await authenticate(url);
+  let blue = await authenticate(url);
+  const outsiderRed = await authenticate(url);
+  const outsiderBlue = await authenticate(url);
+  const roomId = 'corporate-round';
+  const redStart = await room(red, blue, roomId, { ...config, scenario: 'corporate-enterprise' });
+  await room(outsiderRed, outsiderBlue, 'separate-round', { ...config, scenario: 'corporate-enterprise' });
+  const run = (deviceId: string, command: string) => terminal(blue, roomId, deviceId, command);
+  const observe = (command: string) => terminal(red, roomId, 'red-01', command);
+  const action = (player: Player, deviceId: string, command: string, reply = 'simulation-reply') =>
+    call<SimulationReply>(player.socket, 'simulation-action', {
+      ...request(player, roomId), action: { kind: 'terminal', deviceId, command },
+    }, reply);
+  expect(redStart.scenario).toBe('Corporate Enterprise');
+  expect(redStart.devices.map(({ id }) => id)).toEqual(['red-01']);
+  expect((await readView(blue, roomId)).devices).toHaveLength(8);
+  await action(outsiderBlue, 'admin-01', 'sudo apt update', 'error');
+  await action(red, 'admin-01', 'sudo apt update', 'error');
+  expect((await action(red, 'red-01', 'sudo dnf update --security')).result?.exitCode).toBe(1);
+  expect((await action(red, 'red-01', 'exercisectl request intranet-check')).result?.exitCode).toBe(1);
+  await observe('ping portal.siege.test');
+  await observe('curl http://intranet.siege.test');
+  expect((await readView(red, roomId)).devices.map(({ id }) => id)).toEqual(['web-01', 'red-01', 'internal-01']);
+  expect(JSON.stringify(await readView(red, roomId))).not.toMatch(/directory-01|routeTable|baseos|noble-security/);
+  await run('admin-01', 'ssh -i ops-card operator@internal-01.siege.test');
+  expect((await run('admin-01', 'hostname')).output).toBe('internal-01');
+  await run('admin-01', 'exit');
+  expect((await action(blue, 'employee-01', 'ssh -i ops-card operator@internal-01.siege.test')).result?.exitCode).toBe(1);
+  await run('web-01', 'sudo apt update');
+  await run('web-01', 'sudo apt install --only-upgrade curl');
+  await run('web-01', 'patchctl verify');
+  await run('admin-01', 'sudo apt update');
+  await run('admin-01', 'sudo apt upgrade');
+  await run('admin-01', 'patchctl verify');
+  expect((await action(blue, 'internal-01', 'dnf check-update')).result).toMatchObject({
+    exitCode: 100, output: expect.stringContaining('8.7p1-38.el9_4.1'),
+  });
+  expect((await run('internal-01', 'dnf updateinfo list')).output).toContain('CVE-2024-6387');
+  await run('internal-01', 'sudo dnf update --security');
+  expect((await action(blue, 'internal-01', 'patchctl verify')).result?.exitCode).toBe(1);
+  await run('internal-01', 'sudo ip addr add 192.0.2.152/25 dev eth0');
+  await run('web-01', 'sudo portalctl restrict');
+  time(5_500);
+  expect((await action(red, 'red-01', 'exercisectl request portal-check')).result?.output).toContain('restricted');
+  await observe('exercisectl request account-check');
+  await run('directory-01', 'sudo portalctl clear-session');
+  await observe('exercisectl request intranet-check');
+  const active = await readView(blue, roomId);
+  expect(active.requiredServices.find(({ id }) => id === 'internal-01/intranet')?.available).toBe(false);
+  expect(active.events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ deviceId: 'internal-01', message: expect.stringContaining('Continuity exercise') }),
+  ]));
+  await call(blue.socket, 'simulation-action', {
+    ...request(blue, roomId), action: { kind: 'note', requestId: randomBytes(16).toString('hex'), text: 'Intranet exercise under review' },
+  }, 'simulation-reply');
+  expect((await readView(red, roomId)).teamNotes).toEqual([]);
+  await run('soc-01', 'sudo reboot');
+  expect((await readView(blue, roomId)).monitoringOnline).toBe(false);
+  await kill();
+
+  time(27_000);
+  url = await start();
+  const redRecovered = await restore(url, red, 'red');
+  red = redRecovered.player;
+  const blueRecovered = await restore(url, blue, 'blue');
+  blue = blueRecovered.player;
+  expect(redRecovered.view.objectives?.map(({ outcome }) => outcome)).toEqual(['completed', 'contained', 'exhausted']);
+  expect(blueRecovered.view.teamNotes?.[0].text).toBe('Intranet exercise under review');
+  expect(blueRecovered.view.monitoringOnline).toBe(true);
+  expect((await run('internal-01', 'patchctl status')).output).toContain('sshd restart pending');
+  expect(blueRecovered.view.devices.find(({ id }) => id === 'internal-01')?.interfaces)
+    .toContainEqual(expect.objectContaining({ name: 'eth0', address: '192.0.2.152', prefix: 25 }));
+  await run('internal-01', 'sudo systemctl restart sshd');
+  await run('internal-01', 'sudo systemctl start intranet');
+  await run('internal-01', 'patchctl verify');
+  await run('internal-01', 'patchctl verify');
+  time(60_000);
+  const finished = await readView(blue, roomId);
+  expect(finished.phase).toBe('ended');
+  expect(finished.score?.red).toBe(30);
+  expect(finished.requiredServices.find(({ id }) => id === 'internal-01/intranet')?.availableMs).toBe(33_500);
+  expect(finished.scoreHistory?.filter(({ description }) => /maintenance/.test(description))).toHaveLength(3);
+  const [saved] = (await listHistory(blue, roomId)).entries;
+  const archive = await historicalMatch(blue, roomId, saved.matchId);
+  expect(archive.scoringVersion).toBe('competition-v5');
+  expect(archive.view.scoreHistory).toEqual(finished.scoreHistory);
+
+  const lobby = await call<RoomSnapshot>(red.socket, 'prepare-rematch', {
+    ...request(red, roomId), matchId: saved.matchId,
+    settings: { difficulty: 'advanced', durationMinutes: 1, preparationSeconds: 5, seed: 'enterprise-rematch' },
+  }, 'room-snapshot');
+  expect(lobby.settings.scenario).toBe('corporate-enterprise');
+  for (const player of [red, blue]) await call(player.socket, 'set-ready', {
+    ...request(player, roomId), matchId: lobby.matchId, playerId: player.playerId, isReady: true,
+  }, 'room-snapshot');
+  await call(red.socket, 'start-match', { ...request(red, roomId), matchId: lobby.matchId }, 'room-snapshot');
+  const rematch = await readView(blue, roomId);
+  expect(rematch).toMatchObject({ phase: 'preparation', scenario: 'Corporate Enterprise' });
+  expect(rematch.guidance).toBeUndefined();
+  expect(rematch.teamNotes).toEqual([]);
+  expect((await historicalMatch(blue, roomId, saved.matchId)).view.scoreHistory).toEqual(archive.view.scoreHistory);
+}, 30000);
+
+it('operates, recovers, archives and rematches E-commerce Infrastructure with real clients', async () => {
+  let url = await start();
+  let red = await authenticate(url);
+  let blue = await authenticate(url);
+  const teammate = await authenticate(url);
+  const outsider = await authenticate(url);
+  const otherBlue = await authenticate(url);
+  const roomId = 'shop-round';
+  const settings = { ...config, scenario: 'e-commerce' as const, durationMinutes: 2, maxBluePlayers: 2 };
+  const redStart = await room(red, blue, roomId, settings, teammate);
+  await room(outsider, otherBlue, 'parallel-shop', settings);
+  const run = (device: string, command: string) => terminal(blue, roomId, device, command);
+  const observe = (command: string) => terminal(red, roomId, 'red-01', command);
+  const action = (player: Player, deviceId: string, command: string, reply = 'simulation-reply') =>
+    call<SimulationReply>(player.socket, 'simulation-action', {
+      ...request(player, roomId), action: { kind: 'terminal', deviceId, command },
+    }, reply);
+  expect(redStart).toMatchObject({ scenario: 'E-commerce Infrastructure', phase: 'preparation' });
+  expect(redStart.devices.map(({ id }) => id)).toEqual(['red-01']);
+  expect((await readView(blue, roomId)).devices).toHaveLength(10);
+  expect((await run('admin-01', 'shopctl status')).output).not.toContain('unavailable');
+  await action(otherBlue, 'db-01', 'sudo shopctl orders', 'error');
+  await action(red, 'db-01', 'sudo shopctl orders', 'error');
+  expect((await action(blue, 'db-01', 'shopctl orders')).result?.exitCode).toBe(1);
+  expect((await action(red, 'red-01', 'exercisectl request checkout')).result?.exitCode).toBe(1);
+  expect((await observe('curl http://store.siege.test')).output).toContain('status OK');
+  expect(JSON.stringify(await readView(red, roomId))).not.toMatch(/inventory-01|db-01|routeTable|order-service/);
+  await run('web-01', 'sudo shopctl protect storefront');
+  await run('web-01', 'sudo apt update');
+  await run('web-01', 'sudo apt install --only-upgrade openssh-server');
+  expect((await action(blue, 'web-01', 'patchctl verify')).result?.exitCode).toBe(1);
+  await run('web-01', 'sudo systemctl restart sshd');
+  await run('web-01', 'patchctl verify');
+  time(25_000);
+  expect((await action(red, 'red-01', 'exercisectl request storefront')).result?.output).toContain('closed');
+  await observe('exercisectl request notifications');
+  await observe('exercisectl request checkout');
+  expect((await observe('curl http://store.siege.test')).output).toContain('status OK');
+  expect((await run('admin-01', 'shopctl status')).output).toContain('Checkout transactions: unavailable');
+  await run('web-01', 'sudo systemctl start checkout');
+  await run('web-01', 'shopctl check checkout');
+  const teamUpdate = next<SimulationSnapshot>(teammate.socket, 'simulation-snapshot');
+  await call(blue.socket, 'simulation-action', {
+    ...request(blue, roomId),
+    action: { kind: 'note', requestId: randomBytes(16).toString('hex'), text: 'Check checkout and notification health' },
+  }, 'simulation-reply');
+  expect((await teamUpdate).teamNotes?.[0].text).toContain('notification health');
+  expect((await readView(red, roomId)).teamNotes).toEqual([]);
+  time(36_000);
+  expect((await run('db-01', 'sudo shopctl orders')).output).toMatch(/SHOP-1\s+\S+\s+failed/);
+  expect((await readView(blue, roomId)).events).toContainEqual(expect.objectContaining({
+    unit: 'shop-probe', message: expect.stringContaining('notification delivery failed'),
+  }));
+  await kill();
+  time(48_000);
+  url = await start();
+  red = (await restore(url, red, 'red')).player;
+  blue = (await restore(url, blue, 'blue')).player;
+  expect((await readView(red, roomId)).objectives?.map(({ outcome }) => outcome)).toEqual(['contained', 'completed', 'exhausted']);
+  expect((await run('db-01', 'sudo shopctl orders')).output).toContain('SHOP-1');
+  await run('mail-01', 'sudo systemctl start order-notify');
+  time(66_000);
+  expect((await run('db-01', 'sudo shopctl orders')).output).toMatch(/SHOP-2\s+\S+\s+delivered/);
+  time(120_000);
+  const finished = await readView(blue, roomId);
+  expect(finished).toMatchObject({ phase: 'ended', score: { red: 30 } });
+  expect(finished.requiredServices.find(({ id }) => id === 'mail-01/order-notify')?.availableMs).toBe(92_000);
+  expect(finished.scoreHistory?.filter(({ description }) => /OpenSSH/.test(description))).toHaveLength(1);
+  const [saved] = (await listHistory(blue, roomId)).entries;
+  const archive = await historicalMatch(blue, roomId, saved.matchId);
+  expect(archive.scoringVersion).toBe('competition-v6');
+  expect(archive.view.events.some(({ message }) => message.includes('Committed orders: 3'))).toBe(true);
+  const anotherBlue = (await restore(url, teammate, 'blue')).player;
+  const lobby = await call<RoomSnapshot>(red.socket, 'prepare-rematch', {
+    ...request(red, roomId), matchId: saved.matchId,
+    settings: { difficulty: 'advanced', durationMinutes: 1, preparationSeconds: 5, seed: 'shop-rematch' },
+  }, 'room-snapshot');
+  expect(lobby.settings.scenario).toBe('e-commerce');
+  for (const player of [red, blue, anotherBlue]) await call(player.socket, 'set-ready', {
+    ...request(player, roomId), matchId: lobby.matchId, playerId: player.playerId, isReady: true,
+  }, 'room-snapshot');
+  await call(red.socket, 'start-match', { ...request(red, roomId), matchId: lobby.matchId }, 'room-snapshot');
+  expect(await readView(blue, roomId)).toMatchObject({ phase: 'preparation', teamNotes: [] });
+  expect((await readView(blue, roomId)).guidance).toBeUndefined();
+  expect((await historicalMatch(blue, roomId, saved.matchId)).view.events).toEqual(archive.view.events);
+}, 30000);
+
+it('restores routes and a pending SSH update, then credits Blue once in the archived round', async () => {
+  let url = await start();
+  const red = await authenticate(url);
+  let blue = await authenticate(url);
+  const roomId = 'network-maintenance';
+  await room(red, blue, roomId);
+  const run = (deviceId: string, command: string) => terminal(blue, roomId, deviceId, command);
+  expect((await run('web-01', 'dpkg-query -W openssh-server')).output).toContain('1:9.2p1-2+deb12u2');
+  expect((await run('web-01', 'patchctl status')).output).toContain('CVE-2024-6387');
+  await run('soc-01', 'sudo ip link set dev eth0 down');
+  await run('web-01', 'sudo apt update');
+  await run('web-01', 'sudo apt install --only-upgrade openssh-server');
+  await run('web-01', 'sudo ip route add 198.51.100.53/32 via 192.0.2.1 dev eth0');
+  expect((await readView(blue, roomId)).devices.find(({ id }) => id === 'web-01')?.forwarding).toBe('unreachable');
+  expect(JSON.stringify(await readView(red, roomId))).not.toMatch(/routeTable|deb12u3|192\.0\.2\.60/);
+  await kill();
+
+  url = await start();
+  blue = (await restore(url, blue, 'blue')).player;
+  const redAgain = (await restore(url, red, 'red')).player;
+  expect((await run('web-01', 'ip route show')).output).toContain('198.51.100.53/32 via 192.0.2.1 dev eth0');
+  expect((await run('web-01', 'patchctl status')).output).toContain('sshd restart pending');
+  await run('soc-01', 'sudo ip link set dev eth0 up');
+  await run('web-01', 'sudo sshd -t');
+  await run('web-01', 'sudo systemctl restart sshd');
+  await run('web-01', 'patchctl verify');
+  await run('web-01', 'patchctl verify');
+  expect((await readView(blue, roomId)).events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ message: 'CVE-2024-6387 remediation verified' }),
+  ]));
+  time(60_000);
+  const finished = await readView(redAgain, roomId);
+  expect(finished.phase).toBe('ended');
+  expect(finished.events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ message: 'CVE-2024-6387 remediation verified', observation: 'central' }),
+    expect.objectContaining({ message: expect.stringContaining('Index refreshed'), observation: 'local' }),
+  ]));
+  expect(finished.scoreHistory?.filter(({ category }) => category === 'remediation')).toEqual([
+    expect.objectContaining({ description: expect.stringContaining('OpenSSH maintenance'), points: 10 }),
+  ]);
+  const [saved] = (await listHistory(blue, roomId)).entries;
+  const archive = await historicalMatch(blue, roomId, saved.matchId);
+  expect(archive.scoringVersion).toBe('competition-v3');
+  expect(archive.view.scoreHistory).toEqual(finished.scoreHistory);
+}, 25000);
+
+it('resumes kernel reboot at its original deadline and archives verified maintenance once', async () => {
+  let url = await start();
+  const red = await authenticate(url);
+  let blue = await authenticate(url);
+  const otherRed = await authenticate(url);
+  const otherBlue = await authenticate(url);
+  const roomId = 'kernel-maintenance';
+  const otherRoom = 'standard-maintenance';
+  await room(red, blue, roomId, { ...config, maintenanceProfile: 'kernel' });
+  await room(otherRed, otherBlue, otherRoom);
+  const run = (command: string, deviceId = 'web-01') => terminal(blue, roomId, deviceId, command);
+  time(5_500);
+  await run('sudo reboot', 'soc-01');
+  await run('sudo apt update');
+  await run('sudo apt install linux-image-amd64');
+  expect((await run('uname -r')).output).toBe('6.1.0-18-amd64');
+  const requestReboot = (player: Player, target: string, reply: string) => call<SimulationReply>(player.socket,
+    'simulation-action', { ...request(player, target),
+      action: { kind: 'terminal', deviceId: 'web-01', command: 'sudo reboot' } }, reply);
+  await requestReboot(otherBlue, roomId, 'error');
+  await requestReboot(red, roomId, 'error');
+  expect((await readView(blue, roomId)).requiredServices[0].available).toBe(true);
+  await run('sudo reboot');
+  expect((await readView(otherBlue, otherRoom)).requiredServices[0].available).toBe(true);
+  expect((await readView(red, roomId)).requiredServices[0].available).toBe(false);
+  await kill();
+
+  time(8_000);
+  url = await start();
+  const recovered = await restore(url, blue, 'blue');
+  blue = recovered.player;
+  expect(recovered.view.requiredServices[0].available).toBe(false);
+  time(10_499);
+  expect((await readView(blue, roomId)).requiredServices[0].available).toBe(false);
+  time(10_500);
+  expect((await readView(blue, roomId)).requiredServices[0]).toMatchObject({ available: true, availableMs: 500 });
+  expect((await run('uname -r')).output).toBe('6.1.0-20-amd64');
+  await run('patchctl verify kernel');
+  await run('patchctl verify kernel');
+  expect((await readView(blue, roomId)).guidance?.at(-1)?.done).toBe(true);
+  time(60_000);
+  const finished = await readView(blue, roomId);
+  expect(finished.requiredServices[0].availableMs).toBe(50_000);
+  expect(finished.events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ observation: 'local', message: 'Required kernel maintenance: virtual reboot started' }),
+    expect.objectContaining({ at: epoch + 10_500, message: 'Customer portal recovered after reboot' }),
+  ]));
+  const [saved] = (await listHistory(blue, roomId)).entries;
+  const archive = await historicalMatch(blue, roomId, saved.matchId);
+  expect(archive.scoringVersion).toBe('competition-v4');
+  expect(archive.view.scoreHistory?.filter(({ category }) => category === 'remediation')).toEqual([
+    expect.objectContaining({ description: 'Kernel maintenance · Recovery verified', points: 10 }),
+  ]);
+}, 25_000);
+
+it('authorizes terminal tabs per player and round and restores their independent shells and transcripts', async () => {
+  let url = await start();
+  const red = await authenticate(url);
+  let blue = await authenticate(url);
+  const teammate = await authenticate(url);
+  const roomId = 'terminal-tabs';
+  await room(red, blue, roomId, { ...config, maxBluePlayers: 2 }, teammate);
+  const redCurrent = await restore(url, red, 'red');
+  const matchId = redCurrent.snapshot.matchId!;
+  const sessionId = randomUUID();
+  const openTab = { kind: 'terminal-open', deviceId: 'soc-01', sessionId } as const;
+  const closeTab = { kind: 'terminal-close', sessionId } as const;
+  const command = (value: string) => ({ kind: 'terminal', deviceId: 'soc-01', sessionId, command: value } as const);
+  const act = (player: Player, action: SimulationAction, reply = 'simulation-reply', round = matchId) =>
+    call<SimulationReply>(player.socket, 'simulation-action', { ...request(player, roomId), action, matchId: round }, reply);
+  await expect(act(redCurrent.player, openTab, 'error')).resolves.toMatchObject({ message: 'Virtual console access denied' });
+  await expect(act(blue, openTab, 'error', randomUUID())).resolves.toMatchObject({ message: /different match/ });
+  await act(blue, openTab);
+  await act(blue, openTab);
+  await expect(act(teammate, command('pwd'), 'error')).resolves.toMatchObject({ message: 'Terminal session is unavailable' });
+  await expect(act(teammate, closeTab, 'error')).resolves.toMatchObject({ message: 'Terminal session is unavailable' });
+  await expect(act(blue, { ...command('pwd'), deviceId: 'web-01' }, 'error'))
+    .resolves.toMatchObject({ message: 'Terminal session is unavailable' });
+  await terminal(blue, roomId, 'soc-01', 'cd /etc');
+  for (const value of ['cd /tmp', 'ssh -i ops-card operator@web-01', 'cd /var/log', 'pwd']) {
+    await expect(act(blue, command(value))).resolves.toMatchObject({ result: { exitCode: 0 } });
+  }
+  expect(await terminal(blue, roomId, 'soc-01', 'pwd')).toMatchObject({ output: '/etc' });
+  expect(await terminal(blue, roomId, 'soc-01', 'ip addr show')).toMatchObject({ output: expect.stringContaining('eth1  192.0.2.60  application') });
+  const onPortal = (command: string, player = blue) => act(player, { kind: 'terminal', deviceId: 'web-01', command });
+  expect((await onPortal('ping 192.0.2.60')).result?.output).toContain('Reply from 192.0.2.60');
+  expect((await onPortal('ping soc-01')).result?.output).toContain('Reply from 198.51.100.60');
+  expect((await onPortal('ssh -i ops-card operator@soc-01')).result?.exitCode).toBe(1);
+  expect((await onPortal('ssh -i ops-card operator@192.0.2.60')).result?.exitCode).toBe(0);
+  expect((await readView(teammate, roomId)).terminalSessions).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: sessionId })]));
+  expect(JSON.stringify(await readView(redCurrent.player, roomId))).not.toContain(sessionId);
+  await kill();
+
+  url = await start();
+  const restored = await restore(url, blue, 'blue');
+  blue = restored.player;
+  const tabs = restored.view.terminalSessions!;
+  expect(restored.view.devices.find(({ id }) => id === 'soc-01')?.interfaces).toHaveLength(2);
+  expect(restored.view.links).toEqual(expect.arrayContaining(['192.0.2.60', '198.51.100.60'].map((targetAddress) =>
+    expect.objectContaining({ from: 'web-01', to: 'soc-01', targetAddress, probe: 'ICMP', reachable: true }))));
+  expect(tabs.find(({ id }) => id === 'web-01')).toMatchObject({ host: 'soc-01' });
+  expect((await onPortal('exit', blue)).result?.exitCode).toBe(0);
+  expect(tabs.find(({ id }) => id === 'soc-01')).toMatchObject({ cwd: '/etc', entries: expect.any(Array) });
+  expect(tabs.find(({ id }) => id === sessionId)).toMatchObject({
+    deviceId: 'soc-01', host: 'web-01', user: 'operator', cwd: '/var/log',
+    entries: expect.arrayContaining([expect.objectContaining({ command: 'pwd', result: expect.objectContaining({ output: '/var/log' }) })]),
+  });
+  await expect(act(blue, command('exit'))).resolves.toMatchObject({ result: { exitCode: 0 } });
+  expect((await readView(blue, roomId)).terminalSessions!.find(({ id }) => id === sessionId)?.cwd).toBe('/tmp');
+  await act(blue, closeTab);
+  await expect(act(blue, command('pwd'), 'error')).resolves.toMatchObject({ message: 'Terminal session is unavailable' });
+  for (let index = 0; index < 4; index++) await act(blue, { ...openTab, sessionId: randomUUID() });
+  await expect(act(blue, { ...openTab, sessionId: randomUUID() }, 'error')).resolves.toMatchObject({ message: /Close a terminal tab/ });
+  time(60_000);
+  expect(await readView(blue, roomId)).toMatchObject({ phase: 'ended' });
+  expect((await readView(blue, roomId)).terminalSessions).toBeUndefined();
+}, 20000);
+
+it('persists private observations, console contexts and distinct guidance across restart and resets them on rematch', async () => {
+  let url = await start();
+  let red = await authenticate(url);
+  let blue = await authenticate(url);
+  const teammate = await authenticate(url);
+  const roomId = 'guided-exercise';
+  const progress = (view: SimulationSnapshot) => view.guidance?.map(({ done }) => done);
+  const initial = await room(red, blue, roomId, { ...config, maxBluePlayers: 2 }, teammate);
+  expect(progress(initial)).toEqual([false, false, false, false]);
+  expect(initial.links).toEqual([]);
+  expect(JSON.stringify(initial)).not.toMatch(/web-01|dns-01|198\.51\.100\./);
+  const redCommand = (deviceId: string, command: string, reply = 'simulation-reply') =>
+    call<SimulationReply>(red.socket, 'simulation-action', {
+      ...request(red, roomId), action: { kind: 'terminal', deviceId, command },
+    }, reply);
+  expect((await redCommand('red-01', 'nmap -x unknown')).result?.exitCode).toBe(1);
+  expect(progress(await readView(red, roomId))).toEqual(progress(initial));
+  await terminal(red, roomId, 'red-01', 'whoami');
+  await terminal(red, roomId, 'red-01', 'nmap portal.siege.test');
+  await terminal(red, roomId, 'red-01', 'curl http://portal.siege.test');
+  expect(await readView(red, roomId)).toMatchObject({
+    devices: [expect.objectContaining({ id: 'web-01', status: 'unknown', exposure: expect.objectContaining({
+      from: 'red-01', endpoints: expect.arrayContaining([expect.objectContaining({ port: 80, protocol: 'http' })]),
+    }) }), expect.objectContaining({ id: 'red-01' })],
+    links: expect.arrayContaining([expect.objectContaining({ from: 'red-01', to: 'web-01', probe: 'HTTP', reachable: true })]),
+  });
+  await expect(redCommand('web-01', 'pwd', 'error')).resolves.toMatchObject({ message: 'Virtual console access denied' });
+  await terminal(blue, roomId, 'web-01', 'cd /tmp');
+  await terminal(blue, roomId, 'soc-01', 'cd /etc');
+  await terminal(blue, roomId, 'web-01', 'systemctl status nginx');
+  expect(progress(await readView(blue, roomId))).toEqual([false, true, false, false, false]);
+  expect(progress(await readView(teammate, roomId))).toEqual([false, false, false, false, false]);
+  time(5000);
+  await terminal(red, roomId, 'red-01', 'ssh -i support-card support@portal.siege.test');
+  await terminal(red, roomId, 'red-01', 'cd /tmp');
+  await terminal(red, roomId, 'red-01', 'sudo systemctl stop nginx');
+  await terminal(blue, roomId, 'web-01', 'sudo systemctl start nginx');
+  expect(progress(await readView(blue, roomId))?.at(-2)).toBe(false);
+  await kill();
+
+  url = await start();
+  const redRestored = await restore(url, red, 'red');
+  red = redRestored.player;
+  const blueRestored = await restore(url, blue, 'blue');
+  blue = blueRestored.player;
+  const teammateRestored = await restore(url, teammate, 'blue');
+  expect(progress(redRestored.view)).toEqual([true, true, true, true]);
+  expect(redRestored.view.devices.find(({ id }) => id === 'red-01')?.terminal).toEqual({
+    user: 'support', host: 'web-01', cwd: '/tmp',
+  });
+  expect(redRestored.view.devices.find(({ id }) => id === 'web-01')?.exposure?.endpoints.length).toBeGreaterThan(0);
+  expect(blueRestored.view.devices.filter(({ terminal }) => terminal).map(({ id, terminal }) => [id, terminal?.cwd]))
+    .toEqual(expect.arrayContaining([['web-01', '/tmp'], ['soc-01', '/etc']]));
+  expect(progress(blueRestored.view)).toEqual([false, true, false, false, false]);
+  const verified = next<SimulationSnapshot>(teammateRestored.player.socket, 'simulation-snapshot');
+  await terminal(blue, roomId, 'web-01', 'systemctl status nginx');
+  expect(progress(await verified)).toEqual([false, false, false, true, false]);
+
+  time(60_000);
+  expect((await readView(red, roomId)).phase).toBe('ended');
+  const lobby = await call<RoomSnapshot>(red.socket, 'prepare-rematch', {
+    ...request(red, roomId), matchId: redRestored.snapshot.matchId,
+    settings: { durationMinutes: 1, preparationSeconds: 5, difficulty: 'intermediate', seed: 'new-guidance' },
+  }, 'room-snapshot');
+  for (const player of [red, blue, teammateRestored.player]) await call(player.socket, 'set-ready', {
+    ...request(player, roomId), matchId: lobby.matchId, playerId: player.playerId, isReady: true,
+  }, 'room-snapshot');
+  await call(red.socket, 'start-match', { ...request(red, roomId), matchId: lobby.matchId }, 'room-snapshot');
+  const fresh = await readView(red, roomId);
+  expect(progress(fresh)).toEqual([false, false, false]);
+  expect(fresh.devices.map(({ id }) => id)).toEqual(['red-01']);
+}, 20000);
 
 it('recovers preparation, attack, scores and completed matches across process kills with two active rooms', async () => {
   let url = await start();
@@ -371,6 +920,42 @@ function historicalMatch(player: Player, roomId: string, matchId: string) {
     'historical-match');
 }
 
+it.each([
+  [undefined, 'Small Business Portal'],
+  ['corporate-enterprise', 'Corporate Enterprise'],
+  ['e-commerce', 'E-commerce Infrastructure'],
+] as const)('completes and archives all three difficulty levels in %s', async (scenario, title) => {
+  const url = await start();
+  for (const [round, difficulty] of (['beginner', 'intermediate', 'advanced'] as const).entries()) {
+    const elapsed = round * 60_000;
+    const roomId = 'difficulty-' + difficulty;
+    time(elapsed);
+    const [red, blue] = await Promise.all([authenticate(url), authenticate(url)]);
+    const opening = await room(red, blue, roomId, { ...config, scenario, difficulty });
+    expect(opening).toMatchObject({ scenario: title, phase: 'preparation', role: 'red' });
+    expect(opening.guidance?.length).toBe({ beginner: 4, intermediate: 3, advanced: undefined }[difficulty]);
+    const defense = await readView(blue, roomId);
+    expect(defense.assignedObjective).toBeUndefined();
+    expect(defense.objectives).toBeUndefined();
+    expect(defense.guidance === undefined).toBe(difficulty === 'advanced');
+
+    time(elapsed + 5_000);
+    expect((await readView(red, roomId)).phase).toBe('attack');
+    await terminal(red, roomId, 'red-01', 'pwd');
+    await terminal(blue, roomId, 'web-01', 'pwd');
+
+    time(elapsed + 60_000);
+    const ended = await readView(blue, roomId);
+    expect(ended).toMatchObject({ phase: 'ended', score: { red: 0, blue: expect.any(Number) } });
+    expect(ended.requiredServices.every(({ observedMs }) => observedMs === 55_000)).toBe(true);
+    const archived = await historicalMatch(red, roomId, opening.matchId!);
+    expect(archived.summary).toMatchObject({ scenario: title, difficulty, score: ended.score });
+    expect(archived.view.events.filter(({ kind }) => kind === 'phase').map(({ at }) => at)).toEqual([
+      epoch + elapsed, epoch + elapsed + 5_000, epoch + elapsed + 60_000,
+    ]);
+  }
+}, 30000);
+
 it('archives three same-room rounds with isolated, immutable debriefs and a starting roster', async () => {
   let url = await start();
   let red = await authenticate(url);
@@ -390,8 +975,13 @@ it('archives three same-room rounds with isolated, immutable debriefs and a star
     expect.objectContaining({ id: 'web-01/nginx', available: false, uptimePercent: 0 }),
   ]));
   const first = (await listHistory(red)).entries[0];
+  expect(first).toMatchObject({
+    scoringVersion: 'competition-v3',
+    serviceUptime: expect.arrayContaining([expect.objectContaining({ id: 'web-01/nginx', uptimePercent: 0 })]),
+    objectiveOutcomes: expect.arrayContaining([expect.objectContaining({ id: 'web-disruption', outcome: expect.any(String) })]),
+  });
   const saved = await historicalMatch(blue, roomId, first.matchId);
-  expect(saved).toMatchObject({ summary: { score: finished.score }, scoringVersion: 'competition-v2', rosterSource: 'start',
+  expect(saved).toMatchObject({ summary: { score: finished.score }, scoringVersion: 'competition-v3', rosterSource: 'start',
     view: { teamNotes: [expect.objectContaining({ text: note.text, requestId: note.requestId })], scoreHistory: finished.scoreHistory,
       availabilityHistory: finished.availabilityHistory } });
   expect(saved.summary.participants.map(({ name }) => name)).toContain('Blue Teammate');
@@ -473,6 +1063,32 @@ it('archives three same-room rounds with isolated, immutable debriefs and a star
   time(24 * 60 * 60 * 1000);
   await expect(call(blue.socket, 'get-historical-match', { ...request(blue, roomId), matchId: first.matchId }, 'error'))
     .resolves.toMatchObject({ message: 'Invalid or expired session' });
+  await kill();
+  const cutoff = new Date(epoch + 180_000).toISOString();
+  expect(runArchiveMaintenance(['inventory', database])).toMatchObject({
+    archiveSnapshotBytes: expect.any(Number), archives: [expect.any(Object), expect.any(Object), expect.any(Object)],
+  });
+  const backupDirectory = path.join(directory, 'verified-backup');
+  const copied = path.join(backupDirectory, 'network-siege.sqlite');
+  expect(runArchiveMaintenance(['backup', database, backupDirectory])).toMatchObject({ verifiedBackup: copied });
+  expect(() => runArchiveMaintenance(['backup', database, backupDirectory])).toThrow();
+  const preview = runArchiveMaintenance(['prune', database, cutoff]);
+  expect(preview).toMatchObject({ candidates: [{ matchId: ids[2] }, { matchId: ids[1] }], deleted: 0 });
+  expect(() => runArchiveMaintenance(['prune', database, cutoff, '--confirm', '0'.repeat(64)])).toThrow('confirmation');
+  expect(runArchiveMaintenance(['verify', database])).toMatchObject({ archives: 3 });
+  expect(runArchiveMaintenance(['prune', database, cutoff, '--confirm', preview.confirmation!]))
+    .toMatchObject({ deleted: 2 });
+  expect(runArchiveMaintenance(['verify', database])).toMatchObject({ archives: 1 });
+  const backupBytes = readFileSync(copied);
+  expect(runArchiveMaintenance(['verify', copied])).toMatchObject({ archives: 3 });
+  const restoredDatabase = path.join(directory, 'restored.sqlite');
+  writeFileSync(restoredDatabase, backupBytes, { flag: 'wx' });
+  time(181_000);
+  url = await start({ SIEGE_DB_PATH: restoredDatabase });
+  blue = { ...blue, socket: await connected(url) };
+  expect((await listHistory(blue)).entries.map(({ matchId }) => matchId)).toEqual(ids);
+  expect(await historicalMatch(blue, roomId, first.matchId)).toEqual(saved);
+  expect(readFileSync(copied).equals(backupBytes)).toBe(true);
 }, 35000);
 
 it('reports the event retention gap and paginates matches that finished at the same time', async () => {
@@ -532,11 +1148,25 @@ it('migrates retained Alpha 0.4A and 0.4B rooms and detects archive corruption',
   await kill();
 
   const db = new DatabaseSync(database);
-  db.exec('DROP TABLE archive_members; DROP TABLE match_archives; PRAGMA user_version = 1');
+  db.exec(`
+    DROP TABLE archive_members; DROP TABLE match_archives; DROP INDEX session_recovery_hash;
+    ALTER TABLE sessions DROP COLUMN recovery_hash; PRAGMA user_version = 1;
+  `);
   for (const { room_id: id, owner_id: owner, snapshot } of db.prepare('SELECT * FROM rooms').all()) {
     const state = JSON.parse(String(snapshot));
     state.version = 1;
     delete state.round;
+    const network = state.simulation.network;
+    delete network.packageVersion;
+    delete network.routingVersion;
+    network.records = network.records.filter(([name]: [string, string]) => name !== 'security.siege.test');
+    network.services = network.services.filter(({ id }: { id: string }) => id !== 'dns-01/package-repository');
+    for (const host of network.hosts) {
+      delete host.packages;
+      delete host.routes;
+      host.interfaces = host.interfaces.map(({ name, address, segment }: { name: string; address: string; segment: string }) =>
+        ({ name, address, segment }));
+    }
     if (id === 'alpha-a') {
       state.simulation.version = 1;
       delete state.simulation.competition;
@@ -560,7 +1190,7 @@ it('migrates retained Alpha 0.4A and 0.4B rooms and detects archive corruption',
   });
   await kill();
   const migrated = new DatabaseSync(database);
-  expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(2);
+  expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
   migrated.prepare("UPDATE match_archives SET snapshot = '{}' WHERE match_id = ?").run(legacy.matchId);
   migrated.close();
   expect(await launch().ended).toMatchObject({ code: 1, stdout: '',
@@ -596,6 +1226,143 @@ it('rolls back a killed archive transaction and completes exactly once on restar
   url = await start();
   expect(await listHistory({ ...red, socket: await connected(url) })).toEqual(first);
 }, 25000);
+
+it('recovers the original private E-commerce identity and its archived tasks after restart', async () => {
+  const invitation = randomBytes(32).toString('hex');
+  const teammateInvite = randomBytes(32).toString('hex');
+  const roomId = 'recovery-room';
+  const file = path.join(directory, 'recovery-invites.json');
+  writeFileSync(file, JSON.stringify([invitation, teammateInvite].map((token) => ({
+    hash: digest(token), expiresAt: new Date(epoch + 1000).toISOString(), roomId, host: token === invitation,
+  }))));
+  const settings = { SIEGE_MODE: 'private', SIEGE_INVITES_FILE: file, SIEGE_PRIVATE_ORIGIN: origin };
+  let url = await start(settings);
+  const original = await authenticate(url, invitation);
+  const teammate = await authenticate(url, teammateInvite);
+  const { matchId: liveId } = await room(original, teammate, roomId, { ...config, scenario: 'e-commerce' });
+  const redTask = teamAction({ kind: 'task', title: 'Review exercise coordination', description: '', status: 'In progress',
+    priority: 'Normal', assignee: original.playerId });
+  const blueTask = teamAction({ kind: 'task', title: 'Verify storefront health', description: '', status: 'Not started',
+    priority: 'Normal', assignee: teammate.playerId });
+  await saveOperation(original, roomId, liveId!, redTask);
+  await saveOperation(teammate, roomId, liveId!, blueTask);
+  writeFileSync(file + '.' + digest(teammateInvite) + '.revoked', '');
+  await expect(saveOperation(teammate, roomId, liveId!, blueTask, 'error'))
+    .resolves.toMatchObject({ message: 'Invalid or expired session' });
+  time(65_000);
+  expect((await readView(original, roomId)).phase).toBe('ended');
+  const { matchId } = (await listHistory(original, roomId)).entries[0];
+  const { recovery } = await call<{ recovery: string }>(original.socket, 'issue-recovery-code',
+    { credential: original.credential }, 'recovery-code');
+  await kill();
+  time(86_400_000);
+  const interruptedAt = path.join(directory, 'interrupted-recovery');
+  url = await start({ ...settings, TEST_CRASH_RECOVERY: interruptedAt });
+  await denied(url, { credential: original.credential });
+  const nonce = randomBytes(32).toString('hex');
+  const replacement = digest('Network Siege session recovery\0' + recovery + nonce);
+  open(url, { recovery, nonce }).connect();
+  await running!.ended;
+  expect(readFileSync(interruptedAt, 'utf8')).toBe('after recovery commit');
+  await kill();
+  url = await start(settings);
+  const socket = open(url, { recovery, nonce });
+  const recovered = next<Credentials>(socket, 'identity-recovered');
+  const grant = next(socket, 'private-access');
+  socket.connect();
+  await expect(recovered).resolves.toEqual({ playerId: original.playerId, credential: replacement });
+  await expect(grant).resolves.toEqual({ roomId, host: true });
+  await expect(call(socket, 'reconnectPlayer', { credential: replacement }, 'reconnect-success'))
+    .resolves.toMatchObject({ roomId, playerId: original.playerId });
+  await expect(call<HistoricalMatch>(socket, 'get-historical-match',
+    { credential: replacement, roomId, matchId }, 'historical-match'))
+    .resolves.toMatchObject({ summary: { matchId }, view: { role: 'red', teamOperations: { records: [
+      expect.objectContaining({ id: redTask.requestId, assignee: original.playerId }),
+    ] } } });
+  await denied(url, { recovery, nonce: randomBytes(32).toString('hex') }, 'Recovery code was rejected');
+  await denied(url, { credential: original.credential });
+  const retry = open(url, { recovery, nonce });
+  const retried = next<Credentials>(retry, 'identity-recovered');
+  retry.connect();
+  await expect(retried).resolves.toEqual({ playerId: original.playerId, credential: replacement });
+  const second = await call<{ recovery: string }>(socket, 'issue-recovery-code',
+    { credential: replacement }, 'recovery-code');
+  writeFileSync(file + '.' + digest(invitation) + '.revoked', '');
+  await denied(url, { recovery: second.recovery, nonce: randomBytes(32).toString('hex') }, 'Recovery code was rejected');
+  await denied(url, { recovery, nonce }, 'Recovery code was rejected');
+  await kill();
+  expect(runArchiveMaintenance(['prune', database, new Date(epoch + 86_400_000).toISOString()]))
+    .toMatchObject({ candidates: [], deleted: 0 });
+});
+
+it('lets only the lobby owner release expired seats without revoking the guest identity', async () => {
+  const url = await start();
+  const roomId = 'seat-management';
+  const guest = await authenticate(url);
+  const { recovery } = await call<{ recovery: string }>(guest.socket, 'issue-recovery-code',
+    { credential: guest.credential }, 'recovery-code');
+  time(1000);
+  const owner = await authenticate(url);
+  const ownerRequest = request(owner, roomId);
+  const release = { ...ownerRequest, targetId: guest.playerId };
+  await call(owner.socket, 'create-room', { ...ownerRequest, config }, 'room-created');
+  await call(owner.socket, 'join-room', ownerRequest, 'room-snapshot');
+  await call(guest.socket, 'join-room', request(guest, roomId), 'room-snapshot');
+  await expect(call(guest.socket, 'release-inactive-seat', { ...release, credential: guest.credential }, 'error'))
+    .resolves.toMatchObject({ message: 'Only the current lobby owner may release inactive seats' });
+  const disconnected = next(owner.socket, 'room-snapshot');
+  guest.socket.disconnect();
+  await disconnected;
+  await expect(call(owner.socket, 'release-inactive-seat', release, 'error'))
+    .resolves.toMatchObject({ message: 'This seat is not eligible for release' });
+  time(86_400_000);
+  await expect(call<RoomSnapshot>(owner.socket, 'release-inactive-seat', release, 'room-snapshot'))
+    .resolves.toMatchObject({ players: [{ id: owner.playerId }] });
+  const socket = open(url, { recovery, nonce: randomBytes(32).toString('hex') });
+  const identity = next<Credentials>(socket, 'identity-recovered');
+  socket.connect();
+  const restored = await identity;
+  expect(restored.playerId).toBe(guest.playerId);
+  await expect(call(socket, 'reconnectPlayer', { credential: restored.credential }, 'error'))
+    .resolves.toMatchObject({ message: 'Player was not found in any active match' });
+  await expect(call<RoomSnapshot>(socket, 'join-room', { roomId, credential: restored.credential }, 'room-snapshot'))
+    .resolves.toMatchObject({ players: [{ id: owner.playerId }, { id: guest.playerId }] });
+});
+
+it('persists private host succession and denies temporary-disconnect and ordinary-player claims', async () => {
+  const roomId = 'private-standby';
+  const file = path.join(directory, 'standby-invites.json');
+  const tokens = Array.from({ length: 3 }, () => randomBytes(32).toString('hex'));
+  writeFileSync(file, JSON.stringify(tokens.map((token, index) => ({
+    hash: digest(token), expiresAt: new Date(epoch + 60_000).toISOString(), roomId, host: index !== 2,
+  }))));
+  const settings = { SIEGE_MODE: 'private', SIEGE_INVITES_FILE: file, SIEGE_PRIVATE_ORIGIN: origin };
+  let url = await start(settings);
+  const original = await authenticate(url, tokens[0]);
+  const replacement = await authenticate(url, tokens[1]);
+  const member = await authenticate(url, tokens[2]);
+  await call(original.socket, 'create-room', { ...request(original, roomId), config: { ...config, maxSpectators: 1 } }, 'room-created');
+  for (const player of [original, replacement, member]) {
+    await call(player.socket, 'join-room', request(player, roomId), 'room-snapshot');
+  }
+  const disconnected = next<RoomSnapshot>(replacement.socket, 'room-snapshot');
+  original.socket.disconnect();
+  expect((await disconnected).ownerAuthorization).toBeUndefined();
+  const rejection = { message: 'Host recovery requires an approved standby host and an expired or revoked owner' };
+  await expect(call(replacement.socket, 'recover-private-host', request(replacement, roomId), 'error'))
+    .resolves.toEqual(rejection);
+  writeFileSync(file + '.' + digest(tokens[0]) + '.revoked', '');
+  await expect(call(member.socket, 'recover-private-host', request(member, roomId), 'error')).resolves.toEqual(rejection);
+  await expect(call<RoomSnapshot>(replacement.socket, 'recover-private-host', request(replacement, roomId), 'room-snapshot'))
+    .resolves.toMatchObject({ ownerPlayerId: replacement.playerId,
+      players: [{ id: original.playerId, seatAuthorization: 'revoked' }, { id: replacement.playerId }, { id: member.playerId }] });
+  await kill();
+  url = await start(settings);
+  const socket = await connected(url, { credential: replacement.credential });
+  const snapshot = next<RoomSnapshot>(socket, 'room-snapshot');
+  await call(socket, 'reconnectPlayer', { credential: replacement.credential }, 'reconnect-success');
+  await expect(snapshot).resolves.toMatchObject({ ownerPlayerId: replacement.playerId });
+});
 
 it('restores revocation, preserves rotated identity, and rejects expiration at the original deadline', async () => {
   let url = await start();
@@ -633,12 +1400,50 @@ it('restores revocation, preserves rotated identity, and rejects expiration at t
   }
 }, 25000);
 
-async function denied(url: string, auth: object) {
+async function denied(url: string, auth: object, message = 'An approved invitation is required') {
   const socket = open(url, auth);
   const rejected = next<Error>(socket, 'connect_error');
   socket.connect();
-  await expect(rejected).resolves.toMatchObject({ message: 'An approved invitation is required' });
+  await expect(rejected).resolves.toMatchObject({ message });
 }
+
+it('limits invitation and recovery admission separately while preserving reconnection and a recovery retry', async () => {
+  const file = path.join(directory, 'limited-invites.json');
+  const invitation = randomBytes(32).toString('hex');
+  const nonce = randomBytes(32).toString('hex');
+  writeFileSync(file, JSON.stringify([{ hash: digest(invitation), expiresAt: new Date(epoch + 1000).toISOString(),
+    roomId: 'limited-room', host: true }]));
+  const url = await start({ SIEGE_MODE: 'private', SIEGE_INVITES_FILE: file, SIEGE_PRIVATE_ORIGIN: origin,
+    SIEGE_LIMIT_INVITATION: '2,1', SIEGE_LIMIT_RECOVERY: '3,1' });
+  await denied(url, { invitation: 'invalid' });
+  const original = await authenticate(url, invitation);
+  const { recovery } = await call<{ recovery: string }>(original.socket, 'issue-recovery-code',
+    { credential: original.credential }, 'recovery-code');
+
+  async function limited(auth: object) {
+    const socket = open(url, auth);
+    const failure = next(socket, 'connect_error');
+    socket.connect();
+    await expect(failure).resolves.toMatchObject({
+      data: { code: 'rate_limited', retryAfter: expect.any(Number) },
+    });
+  }
+  await limited({ invitation: 'invalid' });
+  await denied(url, { recovery: 'invalid', nonce }, 'Recovery code was rejected');
+  let replacement: Credentials | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const socket = open(url, { recovery, nonce });
+    const received = next<Credentials>(socket, 'identity-recovered');
+    socket.connect();
+    const identity = await received;
+    expect(identity.playerId).toBe(original.playerId);
+    if (replacement) expect(identity).toEqual(replacement);
+    replacement = identity;
+  }
+  await limited({ recovery: 'invalid', nonce });
+  const reattached = await connected(url, { credential: replacement!.credential });
+  expect(reattached.connected).toBe(true);
+}, 20000);
 
 it('rolls back an interrupted redemption, honors legacy markers, and latches private session revocation', async () => {
   const file = path.join(directory, 'invites.json');
@@ -672,7 +1477,7 @@ it('rolls back an interrupted redemption, honors legacy markers, and latches pri
   const host = await authenticate(url, hostInvite);
   const player = await authenticate(url, playerInvite);
   const outside = await authenticate(url, outsideInvite);
-  await room(host, player, 'private-room');
+  await room(host, player, 'private-room', { ...config, scenario: 'e-commerce' });
   time(60_000);
   expect((await readView(host, 'private-room')).phase).toBe('ended');
   const privateMatch = (await listHistory(player, 'private-room')).entries[0];
@@ -709,6 +1514,73 @@ it('rolls back an interrupted redemption, honors legacy markers, and latches pri
   await denied(url, { invitation: hostInvite });
 }, 30000);
 
+it('restores a private backup without undoing newer invitation markers', async () => {
+  const roomId = 'private-backup';
+  const file = path.join(directory, 'private-invites.json');
+  const invitations = Array.from({ length: 6 }, () => randomBytes(32).toString('hex'));
+  const [hostInvite, playerInvite, laterInvite, revokedInvite, nonparticipantInvite, otherRoomInvite] = invitations;
+  writeFileSync(file, JSON.stringify(invitations.map((value) => ({
+    hash: digest(value), roomId: value === otherRoomInvite ? 'other-backup-room' : roomId,
+    expiresAt: new Date(epoch + 3600_000).toISOString(), host: value === hostInvite,
+  }))));
+  const env = { SIEGE_MODE: 'private', SIEGE_INVITES_FILE: file, SIEGE_PRIVATE_ORIGIN: origin };
+  let url = await start(env);
+  const host = await authenticate(url, hostInvite);
+  const player = await authenticate(url, playerInvite);
+  const { recovery } = await call<{ recovery: string }>(player.socket, 'issue-recovery-code',
+    { credential: player.credential }, 'recovery-code');
+  await room(host, player, roomId);
+  time(65_000);
+  expect((await readView(host, roomId)).phase).toBe('ended');
+  const [summary] = (await listHistory(host, roomId)).entries;
+  running!.child.send('shutdown');
+  expect(await running!.ended).toMatchObject({ code: 0 });
+  await kill();
+
+  const backupDir = path.join(directory, 'private-backup');
+  const backup = path.join(backupDir, 'network-siege.sqlite');
+  expect(runArchiveMaintenance(['backup', database, backupDir])).toMatchObject({ verifiedBackup: backup });
+  expect(runArchiveMaintenance(['verify', backup])).toMatchObject({ archives: 1 });
+
+  url = await start(env);
+  await authenticate(url, laterInvite);
+  const nonce = randomBytes(32).toString('hex');
+  const recoveryConnection = open(url, { recovery, nonce });
+  const identity = next<Credentials>(recoveryConnection, 'identity-recovered');
+  recoveryConnection.connect();
+  const replacement = await identity;
+  expect(replacement.playerId).toBe(player.playerId);
+  await denied(url, { credential: player.credential });
+  await denied(url, { recovery, nonce: randomBytes(32).toString('hex') }, 'Recovery code was rejected');
+  // Preserve the deployed marker for the retired grant when rolling back its SQLite state.
+  for (const invitation of [playerInvite, revokedInvite]) {
+    writeFileSync(`${file}.${digest(invitation)}.revoked`, '');
+  }
+  await kill();
+
+  const restoredDatabase = path.join(directory, 'restored.sqlite');
+  writeFileSync(restoredDatabase, readFileSync(backup), { flag: 'wx' });
+  url = await start({ ...env, SIEGE_DB_PATH: restoredDatabase, SIEGE_LIMIT_ARCHIVE: '2,1' });
+  await denied(url, { credential: player.credential });
+  await denied(url, { credential: replacement.credential });
+  await denied(url, { recovery, nonce }, 'Recovery code was rejected');
+  await denied(url, { recovery, nonce: randomBytes(32).toString('hex') }, 'Recovery code was rejected');
+  await denied(url, { invitation: laterInvite });
+  await denied(url, { invitation: revokedInvite });
+  await denied(url, { invitation: hostInvite });
+  const outsider = await authenticate(url, otherRoomInvite);
+  await expect(call(outsider.socket, 'get-historical-match', { ...request(outsider, roomId), matchId: summary.matchId }, 'error'))
+    .resolves.toEqual({ message: 'Access denied for this room or session' });
+  const nonparticipant = await authenticate(url, nonparticipantInvite);
+  await expect(listHistory(nonparticipant, roomId)).resolves.toEqual({ entries: [] });
+  await expect(call(nonparticipant.socket, 'get-historical-match', { ...request(nonparticipant, roomId), matchId: summary.matchId }, 'error'))
+    .resolves.toEqual({ message: 'Historical match is unavailable' });
+  await expect(call(nonparticipant.socket, 'list-match-history', request(nonparticipant, roomId), 'error'))
+    .resolves.toMatchObject({ code: 'rate_limited', retryAfter: expect.any(Number) });
+  const restored = await restore(url, host, 'red');
+  expect((await historicalMatch(restored.player, roomId, summary.matchId)).summary).toEqual(summary);
+}, 30000);
+
 it('does not acknowledge a failed room write and restarts from the last committed state', async () => {
   let url = await start();
   const player = await authenticate(url);
@@ -717,7 +1589,8 @@ it('does not acknowledge a failed room write and restarts from the last committe
   writeFileSync(failWrite, '');
   player.socket.emit('create-room', { ...request(player, 'failed'), config });
   const failed = await running!.ended;
-  expect(failed).toMatchObject({ code: 1, errors: expect.stringContaining('Test disk write failed') });
+  expect(failed).toMatchObject({ code: 1, errors: expect.stringContaining("operation: 'database-write'") });
+  expect(failed.errors).not.toContain('Test disk write failed');
   expect(acknowledged).not.toHaveBeenCalled();
   await kill();
   unlinkSync(failWrite);
@@ -758,7 +1631,7 @@ it('fails startup for an incompatible schema, corruption, incomplete snapshots, 
   };
   change('PRAGMA user_version = 999');
   await expectFailure('Incompatible database schema');
-  change('PRAGMA user_version = 2');
+  change('PRAGMA user_version = 3');
   await expectFailure('Database deployment settings differ', { SIEGE_MODE: 'lan' });
   await expectFailure('Cannot open Network Siege database', { SIEGE_DB_PATH: path.join(database, 'unavailable.sqlite') });
   const garbage = path.join(directory, 'garbage.sqlite');

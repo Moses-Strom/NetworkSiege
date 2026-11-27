@@ -6,6 +6,7 @@ import {
 import { debriefEventLimit, SimulationMatch } from './simulation/match';
 import { projectSimulation } from './simulation/projection';
 import { playerId, timestamp } from './simulation/snapshotValidation';
+import { operationsArchive } from './simulation/teamOperations';
 
 export const matchIdSchema = z.string().uuid();
 export const historicalPlayer = z.object({
@@ -33,10 +34,13 @@ const view = z.object({
   segments: z.array(z.object({ id: z.string(), name: z.string(), cidr: z.string() }).strict()),
   devices: z.array(z.object({
     id: z.string(), name: z.string(), os: z.string().optional(),
-    status: z.enum(['operational', 'degraded', 'offline']),
-    interfaces: z.array(z.object({ name: z.string(), address: z.string(), segment: z.string() }).strict()),
+    status: z.enum(['operational', 'degraded', 'offline', 'unknown']),
+    category: z.enum(['workstation', 'linux-server', 'windows-server', 'dns', 'monitoring', 'router', 'firewall']).optional(),
+    interfaces: z.array(z.object({ name: z.string(), address: z.string(), segment: z.string(),
+      prefix: z.number().int().min(24).max(32).optional(), up: z.boolean().optional() }).strict()),
     services: z.array(z.object({
       unit: z.string(), port: count, running: z.boolean(), available: z.boolean(),
+      dependencies: z.array(z.object({ deviceId: z.string(), unit: z.string() }).strict()).optional(),
     }).strict()).optional(),
   }).strict()),
   links: z.array(z.object({
@@ -74,22 +78,26 @@ export const matchArchiveSchema = z.object({
   startedAt: timestamp,
   attackAt: timestamp,
   completedAt: timestamp,
-  scoringVersion: z.enum(['legacy-v1', 'competition-v2']),
+  scoringVersion: z.enum(['legacy-v1', 'competition-v2', 'competition-v3', 'competition-v4', 'competition-v5', 'competition-v6']),
   rosterSource: z.enum(['start', 'legacy-room']),
   participants: z.array(historicalPlayer).min(1),
   omittedEvents: count,
   view,
   notes: z.object({ red: noteList, blue: noteList }).strict(),
+  teamOperations: operationsArchive.optional(),
 }).strict().superRefine((record, context) => {
   const { startedAt, attackAt, completedAt, participants, settings, scoringVersion, notes, omittedEvents, view } = record;
   const { debrief, score, scoreHistory, availabilityHistory, events, requiredServices } = view;
   const duration = settings.durationMinutes * 60_000;
   const prep = settings.preparationSeconds === undefined ? Math.min(60_000, duration / 4) : settings.preparationSeconds * 1000;
-  const competitive = scoringVersion === 'competition-v2';
+  const competitive = scoringVersion !== 'legacy-v1';
   const roster = new Map(participants.map(({ id, role }) => [id, role]));
   const totals = { red: 0, blue: 0 };
   for (const entry of scoreHistory ?? []) totals[entry.team] += entry.points;
   if (completedAt !== startedAt + duration || attackAt !== startedAt + prep || roster.size !== participants.length ||
+      (scoringVersion === 'competition-v4') !== (settings.maintenanceProfile === 'kernel') ||
+      (scoringVersion === 'competition-v5') !== (settings.scenario === 'corporate-enterprise') ||
+      (scoringVersion === 'competition-v6') !== (settings.scenario === 'e-commerce') ||
       competitive !== Boolean(scoreHistory) || competitive !== Boolean(availabilityHistory) ||
       Boolean(view.operational) !== (settings.ruleset !== 'classic') || (competitive && !view.operational) ||
       score.red !== debrief.objectivePoints || score.blue !== debrief.availabilityPoints + debrief.recoveryPoints +
@@ -105,7 +113,11 @@ export const matchArchiveSchema = z.object({
       scoreHistory?.some((entry, i) => entry.at < (scoreHistory[i - 1]?.at ?? attackAt) || entry.at > completedAt ||
         (entry.eventId !== undefined && entry.eventId > omittedEvents + events.length)) ||
       (['red', 'blue'] as const).some((side) => notes[side].some(({ authorId, at }) =>
-        at < startedAt || at >= completedAt || (roster.has(authorId) ? roster.get(authorId) !== side : record.rosterSource === 'start')))) {
+        at < startedAt || at >= completedAt || (roster.has(authorId) ? roster.get(authorId) !== side : record.rosterSource === 'start'))) ||
+      (['red', 'blue'] as const).some((side) => record.teamOperations?.[side].records.some((item) =>
+        item.team !== side || item.createdAt < startedAt || item.updatedAt < item.createdAt || item.updatedAt >= completedAt ||
+        [item.creatorId, ...(('assignee' in item && item.assignee) ? [item.assignee] : [])].some((id) =>
+          roster.has(id) ? roster.get(id) !== side : record.rosterSource === 'start')))) {
     context.addIssue({ code: 'custom', message: 'Invalid archived timeline, roster, or result' });
   }
 });
@@ -119,25 +131,31 @@ export function captureArchive(roomId: string, matchId: string, settings: MatchC
   return matchArchiveSchema.parse({
     version: 1, matchId, roomId, settings: { ...settings, ruleset: settings.ruleset ?? 'operational' }, participants, rosterSource,
     startedAt: match.startedAt, attackAt: match.preparationEndsAt, completedAt: match.endsAt,
-    scoringVersion: match.competition ? 'competition-v2' : 'legacy-v1',
+    scoringVersion: match.network.commerce ? 'competition-v6' : match.network.enterprise ? 'competition-v5' : match.network.kernels.size ? 'competition-v4' :
+      match.network.inventory('web-01') ? 'competition-v3' : match.competition ? 'competition-v2' : 'legacy-v1',
     omittedEvents: match.eventVersion - events.length,
     view: { scenario, score, debrief, operational, segments, devices, links, objectives, requiredServices,
       events, scoreHistory, availabilityHistory },
     notes: { red: match.getNotes('red'), blue: match.getNotes('blue') },
+    ...(match.operations.snapshot() && { teamOperations: { red: match.operations.view('red'), blue: match.operations.view('blue') } }),
   });
 }
 
 export function summarizeArchive(archive: MatchArchive): MatchHistoryEntry {
   const { matchId, roomId, startedAt, completedAt, participants, view, settings } = archive;
   return { matchId, roomId, startedAt, completedAt, difficulty: settings.difficulty, scenario: view.scenario,
-    participants: participants.map(({ name, role }) => ({ name, role })), score: view.score, winner: view.debrief.winner };
+    participants: participants.map(({ name, role }) => ({ name, role })), score: view.score, winner: view.debrief.winner,
+    scoringVersion: archive.scoringVersion,
+    serviceUptime: view.requiredServices.map(({ id, name, uptimePercent }) => ({ id, name, uptimePercent })),
+    objectiveOutcomes: view.objectives.map(({ id, title, outcome }) => ({ id, title, outcome })),
+  };
 }
 
 export function archivedView(archive: MatchArchive, role: HistoricalPlayer['role']): HistoricalMatch['view'] {
   const { roomId, completedAt, view, notes } = archive;
   return {
     ...view, roomId, phase: 'ended', role, serverNow: completedAt, phaseEndsAt: completedAt, matchEndsAt: completedAt,
-    ...(role !== 'spectator' && { teamNotes: notes[role] }),
+    ...(role !== 'spectator' && { teamNotes: notes[role], ...(archive.teamOperations && { teamOperations: archive.teamOperations[role] }) }),
   };
 }
 

@@ -66,6 +66,12 @@ const disruptionMaximum = 15;
 const categorySchema = z.enum(['objective', 'prevention', 'remediation']);
 type AwardCategory = z.infer<typeof categorySchema>;
 const awardPoints = { objective: 30, prevention: 10, remediation: 10 };
+export const enterpriseMaintenance = {
+  'web-01': { award: 'curl-maintenance', title: 'Ubuntu curl maintenance' },
+  'admin-01': { award: 'sudo-maintenance', title: 'Ubuntu sudo maintenance' },
+  'internal-01': { award: 'rocky-ssh-maintenance', title: 'Rocky OpenSSH maintenance' },
+} as const;
+type EnterpriseAward = typeof enterpriseMaintenance[keyof typeof enterpriseMaintenance]['award'];
 const competitionSnapshot = z.object({
   disrupted: z.array(z.string()),
   disruptedMs: timestamp,
@@ -76,12 +82,14 @@ const competitionSnapshot = z.object({
     uptime: z.array(z.number().min(0).max(100)),
   }).strict()).max(sampleCount),
   awards: z.array(z.object({
-    objective: z.enum(['web-disruption', 'account-activity', 'config-drift']),
+    objective: z.enum(['web-disruption', 'account-activity', 'config-drift', 'openssh-maintenance', 'kernel-maintenance',
+      'curl-maintenance', 'sudo-maintenance', 'rocky-ssh-maintenance']),
     category: categorySchema,
     eventId: z.number().int().positive().safe(),
     at: timestamp,
-  }).strict()).max(9),
+}).strict()).max(12),
 }).strict();
+type AwardObjective = z.infer<typeof competitionSnapshot>['awards'][number]['objective'];
 
 export class CompetitionScoring {
   private readonly disrupted = new Set<string>();
@@ -122,7 +130,7 @@ export class CompetitionScoring {
     this.disruptedMs += (to - from) * this.disrupted.size;
   }
 
-  award(objective: IncidentId, category: AwardCategory, event: { id: number; at: number }) {
+  award(objective: AwardObjective, category: AwardCategory, event: { id: number; at: number }) {
     const key = objective + '/' + category;
     if (!this.awards.has(key)) this.awards.set(key, { objective, category, eventId: event.id, at: event.at });
   }
@@ -167,9 +175,12 @@ export class CompetitionScoring {
       if (!ended && !(role === 'red' && category === 'objective')) continue;
       const description = category === 'objective' ? 'Objective completed' :
         category === 'prevention' ? 'Access routes blocked' : 'Recovery verified';
+      const maintenanceTitle = Object.values(enterpriseMaintenance).find(({ award }) => award === objective)?.title;
       entries.push({
         at, category, points: awardPoints[category], team: category === 'objective' ? 'red' : 'blue',
-        description: title(objective) + ' · ' + description, ...(ended && { eventId }),
+        description: (objective === 'openssh-maintenance' ? 'OpenSSH maintenance' :
+          objective === 'kernel-maintenance' ? 'Kernel maintenance' : maintenanceTitle ?? title(objective as IncidentId)) + ' · ' + description,
+        ...(ended && { eventId }),
       });
     }
     return entries.sort((left, right) => left.at - right.at);
@@ -183,12 +194,18 @@ export class CompetitionScoring {
     return { disrupted: [...this.disrupted], disruptedMs: this.disruptedMs, samples: this.samples, awards: [...this.awards.values()] };
   }
 
-  restore(value: unknown, services: RequiredServiceStatus[], now: number, eventVersion: number) {
+  restore(value: unknown, services: RequiredServiceStatus[], now: number, eventVersion: number,
+    patchCredited = false, kernelCredited = false, enterpriseCredits: readonly EnterpriseAward[] = []) {
     const { disrupted, disruptedMs, samples, awards } = competitionSnapshot.parse(value);
     const expectedSamples = Array.from({ length: sampleCount }, (_, index) => this.checkpoint(index)).filter((at) => at <= now);
     if (new Set(disrupted).size !== disrupted.length || disrupted.some((id) =>
       !services.some((service) => service.id === id && !service.available)) ||
       disruptedMs > Math.max(0, now - this.startsAt) * services.length ||
+      awards.some(({ objective, category }) => objective.endsWith('-maintenance') && category !== 'remediation') ||
+      patchCredited !== awards.some(({ objective }) => objective === 'openssh-maintenance') ||
+      kernelCredited !== awards.some(({ objective }) => objective === 'kernel-maintenance') ||
+      Object.values(enterpriseMaintenance).some(({ award }) =>
+        enterpriseCredits.includes(award) !== awards.some(({ objective }) => objective === award)) ||
       samples.length !== expectedSamples.length || samples.some((sample, index) =>
         sample.at !== expectedSamples[index] || sample.uptime.length !== services.length ||
         sample.disruptionPoints < (samples[index - 1]?.disruptionPoints ?? 0))) {

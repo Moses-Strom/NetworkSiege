@@ -4,7 +4,7 @@
 
 Network Siege is a multiplayer-first, server-authoritative cybersecurity simulation. Red and blue teams share a fictional enterprise network. Reward technical reasoning, operational discipline, and realistic incident response.
 
-Continue incrementally with Node.js, TypeScript, Express, Socket.IO, React, and SQLite. Detailed gameplay requirements remain in [GAME_DESIGN.md](GAME_DESIGN.md); this document records current implementation direction, not completion. The root ARCHITECTURE.md still describes an obsolete FastAPI/PostgreSQL/JWT stack and must not drive implementation.
+Continue incrementally with Node.js, TypeScript, Express, Socket.IO, React, and SQLite. See [architecture](../ARCHITECTURE.md) for the current components and [GAME_DESIGN.md](GAME_DESIGN.md) for detailed gameplay requirements.
 
 ## Interface direction
 
@@ -48,6 +48,30 @@ Maintain one authoritative writer and one durable snapshot per room. Commit game
 New operational matches record a bounded score history inside the room snapshot. Integrate reachability counters over simulated Attack time and calculate sample timestamps from the original deadlines. Use the state of the network immediately before a command for elapsed time up to that command. Award objective points only from verified server transitions and keep Blue defense awards out of live projections. Publish notes only to their author's team after persistence.
 
 Use the end-of-match view to inspect the retained journal and score samples. Journal forwarding at event time describes collection, while the debrief can show retained local or private events. Match history across rounds needs an immutable archive and a participant authorization model that does not depend on a reusable room code. Wider objective progression, profile-specific balance tuning, and discovery-based inventory enhancements remain separate from the score policy.
+
+## Beta implementation direction
+
+Keep player IDs stable across expired ordinary sessions. Use hashed recovery codes and preserve original private invitation grants and historical participation. Keep archive administration offline and retain archives associated with rooms that are still open. See [persistence operations](PERSISTENCE.md) for the recovery, succession, and retention policies.
+
+Use the authoritative Small Business Portal model for address-specific reachability. The Alpha 0.5 checkpoint adds explicit link, prefix, route, and policy state to new operational rounds. DNS, HTTP, SSH, dependencies, forwarding, package repositories, and scoring share this path evaluator. Saved rounds without the routing marker retain the earlier path rules. Authorize topology data on the server and keep historical observations distinct from the live inventory.
+
+Keep package catalog data release-specific and anchored to security advisories and archived distribution builds. The first maintenance exercise tracks one Debian OpenSSH update and records package, runtime, and verification state independently. Extend maintenance to a second advisory with a reboot lifecycle before expanding to another business environment. Track verified slices in the [beta checklist](../TASKS.md#beta-10-implementation-checklist).
+
+## Alpha 0.6 implementation direction
+
+Give Corporate Enterprise its own scenario marker and scoring version. Use the shared terminal, reachability, monitoring, and snapshot engines for both business environments. Pin maintenance data to distribution releases and vendor advisories. Keep package installation, runtime activation, and verification as distinct state transitions. Express Red's enterprise objectives as in-game exercise requests with explicit service and phase prerequisites. [Corporate Enterprise scenario](OPERATIONAL_SCENARIO.md#corporate-enterprise)
+
+## Alpha 0.7 implementation direction
+
+Keep the E-commerce fixture and its Competition v6 results versioned independently. Compose the order workflow from the existing routed reachability, unit state, and required-service checks. Model order records, inventory deductions, and notification outcomes under the server clock. Run detection on events received by the collector and retain evidence in the round checkpoint. Use the visibility rules, match deadlines, persistence transactions, and archive authorization shared by the existing scenarios. Next, extend team coordination and test balance with human players. [E-commerce Infrastructure](OPERATIONAL_SCENARIO.md#e-commerce-infrastructure)
+
+## Alpha 0.8 Team Operations contract
+
+Store tasks, investigations, editable notes and shared discoveries under the simulation checkpoint, with separate Red and Blue collections. Keep previous notes readable. Record creators and assignees using stable guest identities, preserve assignments across disconnect and leave, and use the current authorized roster when setting a new assignee. Each editable record has a revision. Compare it before applying a change, persist the change and its retry receipt together, then send the team's projection. Conflicts return the current team record.
+
+Resolve evidence against the author's authorized virtual observations, monitored events, alerts and existing team records. Capture server-owned evidence at link time so it survives journal retention. Sharing an observation never changes device access. Keep workflow transitions out of scoring and detection. Store finalized records and bounded workflow history in the archive under the starting roster's team authorization.
+
+Implement and check the shared schema and backend mutation path first. Verify invalid evidence, stale edits, retry deduplication and role isolation with simultaneous Socket.IO clients. Then wire the operations workspace, monitoring and archive views and verify reconnect, restart and rematch.
 
 ## Development workflow
 

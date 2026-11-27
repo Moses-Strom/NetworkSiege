@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { teamOperationsActionSchema } from './teamOperations';
+import type { TeamEvidence, TeamOperationReply, TeamOperationsView } from './teamOperations';
+export * from './teamOperations';
 
 // Player roles in the game
 export const RoleSchema = z.enum(['red', 'blue', 'spectator']);
@@ -60,9 +63,16 @@ export const MatchConfigSchema = z.object({
   durationMinutes: z.number().int().min(1).max(1440),
   seed: z.string().min(1).max(128),
   ruleset: z.enum(['operational', 'classic']).optional(),
+  maintenanceProfile: z.literal('kernel').optional(),
+  scenario: z.enum(['corporate-enterprise', 'e-commerce']).optional(),
   preparationSeconds: z.number().int().min(5).max(3600).optional(),
 }).refine(({ durationMinutes, preparationSeconds }) => preparationSeconds === undefined ||
-  preparationSeconds < durationMinutes * 60, { path: ['preparationSeconds'], message: 'Preparation must end before the match deadline' });
+  preparationSeconds < durationMinutes * 60, { path: ['preparationSeconds'], message: 'Preparation must end before the match deadline' })
+  .refine(({ ruleset, maintenanceProfile }) => ruleset !== 'classic' || maintenanceProfile === undefined,
+    { path: ['maintenanceProfile'], message: 'Kernel maintenance requires the operational ruleset' })
+  .refine(({ scenario, ruleset, maintenanceProfile, difficulty }) => !scenario ||
+    (ruleset !== 'classic' && !maintenanceProfile && ['beginner', 'intermediate', 'advanced'].includes(difficulty)),
+    { path: ['scenario'], message: 'The scenario requires an operational difficulty and its own configuration' });
 
 export type MatchConfig = z.infer<typeof MatchConfigSchema>;
 
@@ -72,12 +82,14 @@ export interface LobbyPlayerSnapshot {
   role: Role | null;
   isReady: boolean;
   connected: boolean;
+  seatAuthorization?: 'expired' | 'revoked';
 }
 
 export interface RoomSnapshot {
   roomId: string;
   matchId?: string;
   ownerPlayerId: string;
+  ownerAuthorization?: 'expired' | 'revoked';
   phase: MatchPhase;
   settings: Omit<MatchConfig, 'seed'>;
   players: LobbyPlayerSnapshot[];
@@ -85,6 +97,11 @@ export interface RoomSnapshot {
 
 export const teamNoteLimit = 48;
 export const teamNoteTextLimit = 400;
+export const extraTerminalLimit = 4;
+export const terminalHistoryLimit = 32;
+export const terminalOutputLimit = 4096;
+export const terminalSessionIdSchema = z.string().uuid();
+const terminalDeviceIdSchema = z.string().min(1).max(32);
 export const teamNoteActionSchema = z.object({
   kind: z.literal('note'),
   requestId: z.string().regex(/^[0-9a-f]{32}$/),
@@ -97,9 +114,13 @@ export const SimulationActionSchema = z.object({
   credential: z.string().regex(/^[0-9a-f]{64}$/),
   matchId: z.string().uuid().optional(),
   action: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('terminal'), deviceId: z.string().min(1).max(32), command: z.string().min(1).max(512) }).strict(),
+    z.object({ kind: z.literal('terminal'), deviceId: terminalDeviceIdSchema,
+      sessionId: terminalSessionIdSchema.optional(), command: z.string().min(1).max(512) }).strict(),
+    z.object({ kind: z.literal('terminal-open'), deviceId: terminalDeviceIdSchema, sessionId: terminalSessionIdSchema }).strict(),
+    z.object({ kind: z.literal('terminal-close'), sessionId: terminalSessionIdSchema }).strict(),
     z.object({ kind: z.literal('incident'), incidentId: z.enum(['web-disruption', 'account-activity', 'config-drift']) }).strict(),
     teamNoteActionSchema,
+    teamOperationsActionSchema,
   ])
 }).strict();
 
@@ -127,6 +148,14 @@ export interface TerminalResult {
   exitCode: number;
   clear?: true;
 }
+
+export type TerminalEntry = { command: string; result: TerminalResult };
+export type TerminalContextView = { user: string; cwd: string; host?: string };
+export type TerminalSessionView = TerminalContextView & {
+  id: string;
+  deviceId: string;
+  entries: TerminalEntry[];
+};
 
 export interface RequiredServiceStatus {
   id: string;
@@ -164,6 +193,15 @@ export interface TeamNote {
   deviceId?: string;
 }
 
+export interface DetectionAlertView {
+  id: number;
+  rule: 'customer-failure' | 'service-outages';
+  severity: 'warning' | 'critical';
+  at: number;
+  acknowledged: boolean;
+  evidence: { id: number; at: number; deviceId: string; message: string }[];
+}
+
 export interface ObjectiveView {
   id: IncidentId;
   title: string;
@@ -174,6 +212,7 @@ export interface ObjectiveView {
 
 export interface SimulationSnapshot {
   roomId: string;
+  matchId?: string;
   scenario: string;
   phase: GameplayPhase;
   role: Role;
@@ -185,22 +224,32 @@ export interface SimulationSnapshot {
     id: string;
     name: string;
     os?: string;
-    status: 'operational' | 'degraded' | 'offline';
-    interfaces: { name: string; address: string; segment: string }[];
-    services?: { unit: string; port: number; running: boolean; available: boolean }[];
-    terminal?: { user: string; cwd: string; host?: string };
+    status: 'operational' | 'degraded' | 'offline' | 'unknown';
+    category?: 'workstation' | 'linux-server' | 'windows-server' | 'dns' | 'monitoring' | 'router' | 'firewall';
+    interfaces: { name: string; address: string; segment: string; prefix?: number; up?: boolean }[];
+    routeTable?: string;
+    services?: {
+      unit: string; port: number; running: boolean; available: boolean;
+      dependencies?: { deviceId: string; unit: string }[];
+    }[];
+    exposure?: { at: number; from: string; targetAddress?: string; endpoints: { port: number; protocol: string; transport: 'tcp' | 'udp' }[] };
+    terminal?: TerminalContextView;
     firewall?: string;
     forwarding?: 'connected' | 'stopped' | 'unreachable';
   }[];
-  links: { from: string; to: string; probe: 'ICMP' | 'HTTP'; reachable: boolean }[];
+  links: { from: string; to: string; sourceAddress?: string; targetAddress?: string; probe: 'ICMP' | 'HTTP'; reachable: boolean; at?: number }[];
+  terminalSessions?: TerminalSessionView[];
   events: SimulationEvent[];
   requiredServices: RequiredServiceStatus[];
   score?: { blue?: number; red?: number };
   scoreHistory?: ScoreEntry[];
   availabilityHistory?: AvailabilitySample[];
   teamNotes?: TeamNote[];
+  teamOperations?: TeamOperationsView;
+  teamEvidence?: TeamEvidence[];
   objectives?: ObjectiveView[];
   monitoringOnline?: boolean;
+  detectionAlerts?: DetectionAlertView[];
   alert?: string;
   guidance?: { text: string; done: boolean }[];
   operational?: true;
@@ -221,6 +270,7 @@ export interface SimulationReply {
   roomId: string;
   matchId?: string;
   result?: TerminalResult;
+  teamOperation?: TeamOperationReply;
 }
 
 export type RematchSettings = Pick<MatchConfig, 'difficulty' | 'durationMinutes' | 'preparationSeconds' | 'seed'>;
@@ -235,6 +285,9 @@ export interface MatchHistoryEntry {
   participants: Pick<HistoricalPlayer, 'name' | 'role'>[];
   score: { blue: number; red: number };
   winner: 'blue' | 'red' | 'tie';
+  scoringVersion?: 'legacy-v1' | 'competition-v2' | 'competition-v3' | 'competition-v4' | 'competition-v5' | 'competition-v6';
+  serviceUptime?: Pick<RequiredServiceStatus, 'id' | 'name' | 'uptimePercent'>[];
+  objectiveOutcomes?: Pick<NonNullable<SimulationSnapshot['objectives']>[number], 'id' | 'title' | 'outcome'>[];
 }
 export interface MatchHistoryPage {
   entries: MatchHistoryEntry[];
@@ -243,7 +296,7 @@ export interface MatchHistoryPage {
 export interface HistoricalMatch {
   summary: MatchHistoryEntry;
   settings: MatchConfig;
-  scoringVersion: 'legacy-v1' | 'competition-v2';
+  scoringVersion: NonNullable<MatchHistoryEntry['scoringVersion']>;
   rosterSource: 'start' | 'legacy-room';
   omittedEvents: number;
   view: SimulationSnapshot;

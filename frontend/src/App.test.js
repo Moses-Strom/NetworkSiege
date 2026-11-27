@@ -44,6 +44,62 @@ function mockSocket() {
 beforeAll(() => { Object.defineProperty(window, 'crypto', { configurable: true, value: webcrypto }); });
 beforeEach(() => sessionStorage.clear());
 
+test('issues a recovery code and restores the recovered guest before using room controls', () => {
+  const { socket, receive } = mockSocket();
+  render(<App />);
+  receive('connect');
+  receive('session-created', guest);
+  const recoveryControl = screen.getByText('Recover guest');
+  expect(screen.getByRole('button', { name: 'Join room' }).compareDocumentPosition(recoveryControl))
+    .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(recoveryControl.closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(recoveryControl);
+  fireEvent.click(screen.getByRole('button', { name: 'Generate recovery code' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('issue-recovery-code', { credential: guest.credential });
+  const recovery = 'd'.repeat(64);
+  receive('recovery-code', { recovery });
+  expect(screen.getByLabelText('Save this code somewhere private')).toHaveValue(recovery);
+  fireEvent.change(screen.getByLabelText('Saved recovery code'), { target: { value: recovery } });
+  fireEvent.click(screen.getByRole('button', { name: 'Recover guest identity' }));
+  const auth = jest.fn();
+  io.mock.calls[0][1].auth(auth);
+  expect(auth).toHaveBeenCalledWith({ recovery, nonce: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  receive('connect');
+  expect(socket.emit).toHaveBeenLastCalledWith('issue-recovery-code', { credential: guest.credential });
+  const recovered = { ...guest, credential: 'e'.repeat(64) };
+  receive('identity-recovered', recovered);
+  expect(socket.emit).toHaveBeenLastCalledWith('reconnectPlayer', { credential: recovered.credential });
+  receive('room-snapshot', room);
+  receive('reconnect-success', { roomId: room.roomId, playerId: guest.playerId });
+  expect(screen.getByText('Guest identity recovered. Generate a new code for next time.')).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Match room' })).toBeInTheDocument();
+});
+
+test('compares server-projected results selected across history pages', () => {
+  const { socket, receive } = mockSocket();
+  render(<App />);
+  receive('connect');
+  receive('session-created', guest);
+  fireEvent.click(screen.getByRole('button', { name: 'Match History' }));
+  const first = { roomId: 'first-room', matchId: 'first', completedAt: 1800000000000,
+    scenario: 'Small Business Portal', difficulty: 'advanced', participants: [], winner: 'blue',
+    scoringVersion: 'legacy-v1', score: { red: 0, blue: 60 },
+    serviceUptime: [{ id: 'portal', name: 'Customer portal', uptimePercent: 100 }] };
+  const second = { ...first, roomId: 'second-room', matchId: 'second', scoringVersion: 'competition-v2',
+    serviceUptime: [{ id: 'portal', name: 'Customer portal', uptimePercent: 80 }] };
+  receive('match-history', { entries: [first], nextCursor: 'cursor' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Compare match' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Older matches' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('list-match-history', { credential: guest.credential, cursor: 'cursor' });
+  receive('match-history', { entries: [second] });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Compare match' }));
+  const table = within(screen.getByRole('table', { name: 'Match comparison' }));
+  expect(table.getByRole('rowheader', { name: 'Customer portal uptime' })).toBeVisible();
+  for (const value of ['100.0%', '80.0%', 'Legacy v1', 'Competition v2']) expect(table.getByText(value)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear comparison' }));
+  expect(screen.queryByRole('table', { name: 'Match comparison' })).not.toBeInTheDocument();
+});
+
 const stamp = 1_800_000_000_000;
 const blueRoom = {
   ...room, phase: 'preparation',
@@ -149,6 +205,66 @@ test('posts a device note through the simulation and clears the draft after auth
   expect(screen.getByText('Verify availability after reload.')).toBeVisible();
 });
 
+test('keeps the newer teammate revision and rebases only changed fields after a conflict', () => {
+  const { socket, receive } = mockSocket();
+  const matchId = 'a852fa4a-db97-4591-b5db-e49a67ffed32';
+  const task = {
+    kind: 'task', id: 'c'.repeat(32), team: 'blue', creatorId: guest.playerId, creatorName: owner.name, revision: 1,
+    createdAt: stamp, updatedAt: stamp, title: 'Review availability', description: 'Original description',
+    status: 'Not started', priority: 'Normal',
+  };
+  const view = { ...exercise, matchId, teamOperations: { records: [task], history: [] }, teamEvidence: [] };
+  enterExercise(receive, { ...blueRoom, matchId }, view);
+  fireEvent.click(screen.getByRole('button', { name: 'Team Operations' }));
+  fireEvent.click(screen.getByRole('button', { name: task.title }));
+  fireEvent.click(screen.getByRole('button', { name: 'Edit', exact: true }));
+  fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'My observation' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save task' }));
+  const action = socket.emit.mock.calls.at(-1)[1].action;
+  expect(action.edit).toEqual({ id: task.id, expectedRevision: 1 });
+  const latest = { ...task, revision: 2, status: 'In progress', priority: 'High' };
+  receive('simulation-snapshot', { ...view, teamOperations: { records: [latest], history: [] } });
+  receive('simulation-snapshot', view);
+  receive('disconnect');
+  receive('connect');
+  receive('room-snapshot', { ...blueRoom, matchId });
+  receive('reconnect-success', { roomId: room.roomId, playerId: guest.playerId });
+  fireEvent.click(screen.getByRole('button', { name: 'Retry previous save' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('simulation-action', expect.objectContaining({ action }));
+  receive('simulation-reply', { roomId: room.roomId, matchId, teamOperation: { requestId: action.requestId, status: 'conflict', record: latest } });
+  expect(screen.getByLabelText('Description')).toHaveValue('My observation');
+  expect(screen.getByRole('button', { name: 'Save task' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Reapply my field changes' }));
+  expect(screen.getByLabelText('Priority')).toHaveValue('High');
+  expect(screen.getByLabelText('Status')).toHaveValue('In progress');
+  fireEvent.click(screen.getByRole('button', { name: 'Save task' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('simulation-action', expect.objectContaining({
+    action: expect.objectContaining({ edit: { id: task.id, expectedRevision: 2 },
+      fields: expect.objectContaining({ description: 'My observation', priority: 'High', status: 'In progress' }) }),
+  }));
+});
+
+test('starts a user-confirmed investigation from an authorized Monitoring alert', () => {
+  const { socket, receive } = mockSocket();
+  const matchId = 'a852fa4a-db97-4591-b5db-e49a67ffed32';
+  const id = 17;
+  const alert = { id, rule: 'customer-failure', severity: 'warning', at: stamp, acknowledged: false,
+    evidence: [{ id, at: stamp, deviceId: 'web-01', message: 'Virtual order health warning' }] };
+  const evidence = { key: 'alert/17', label: 'Alert #17 · customer-failure', kind: 'alert', alertId: id };
+  enterExercise(receive, { ...blueRoom, matchId }, { ...exercise, matchId, detectionAlerts: [alert],
+    teamOperations: { records: [], history: [] }, teamEvidence: [evidence] });
+  fireEvent.click(screen.getByRole('button', { name: 'Monitoring' }));
+  fireEvent.click(screen.getByText(/#17 · Customer workflow failure/));
+  fireEvent.click(screen.getByRole('button', { name: 'Create investigation' }));
+  expect(screen.getByLabelText('Title')).toHaveValue('Investigate alert #17');
+  expect(screen.getByText(evidence.label)).toBeVisible();
+  expect(socket.emit.mock.calls.some(([event]) => event === 'simulation-action')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Save investigation' }));
+  expect(socket.emit).toHaveBeenLastCalledWith('simulation-action', expect.objectContaining({
+    matchId, action: expect.objectContaining({ fields: expect.objectContaining({ kind: 'investigation', evidenceKeys: ['alert/17'] }) }),
+  }));
+});
+
 test('filters debrief scoring and shows the retained event’s collection status', () => {
   const { receive } = mockSocket();
   const ended = {
@@ -159,8 +275,10 @@ test('filters debrief scoring and shows the retained event’s collection status
       { at: stamp, category: 'objective', team: 'red', points: 30, description: 'Objective completed', eventId: 1 },
     ],
     events: [
-      { id: 1, at: stamp, kind: 'objective', team: 'red', observation: 'debrief', message: 'Response window completed' },
-      { id: 2, at: stamp, kind: 'service', team: 'blue', observation: 'central', message: 'Service restored' },
+      { id: 1, at: stamp, kind: 'objective', team: 'red', observation: 'debrief', deviceId: null, unit: 'match',
+        severity: 'info', message: 'Response window completed' },
+      { id: 2, at: stamp, kind: 'service', team: 'blue', observation: 'central', deviceId: 'web-01', unit: 'nginx',
+        severity: 'info', message: 'Service restored' },
     ],
   };
   enterExercise(receive, { ...blueRoom, phase: 'ended' }, ended);
@@ -173,6 +291,63 @@ test('filters debrief scoring and shows the retained event’s collection status
   fireEvent.click(screen.getByRole('checkbox', { name: 'Show only events linked to points' }));
   expect(screen.getByText('Revealed in debrief')).toBeVisible();
   expect(screen.queryByText('Service restored')).not.toBeInTheDocument();
+});
+
+test('seeks an authorized match replay without sending any simulation requests', () => {
+  const { socket, receive } = mockSocket();
+  const ended = {
+    ...exercise, phase: 'ended',
+    debrief: { winner: 'red', availabilityPoints: 1, recoveryPoints: 0, objectivePoints: 30, timelineTruncated: true },
+    scoreHistory: [
+      { at: stamp + 10000, team: 'blue', points: 1, category: 'availability', description: 'Required-service reachability' },
+      { at: stamp + 20000, team: 'red', points: 30, category: 'objective', description: 'Objective completed', eventId: 2 },
+    ],
+    availabilityHistory: [{ at: stamp + 10000, uptime: [75], availabilityPoints: 1, disruptionPoints: 0 }],
+    events: [
+      { id: 1, at: stamp, kind: 'service', deviceId: 'web-01', unit: 'nginx', severity: 'info', message: 'Service started' },
+      { id: 2, at: stamp + 20000, kind: 'objective', deviceId: null, unit: 'match', severity: 'info', message: 'Objective completed' },
+    ],
+  };
+  enterExercise(receive, { ...blueRoom, phase: 'ended' }, ended);
+  const requests = socket.emit.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Replay' }));
+  const time = screen.getByRole('slider', { name: /Replay time/ });
+  expect(screen.getByText('Service started')).toBeVisible();
+  expect(screen.getByText('Recorded score · Blue 0 · Red 0')).toBeVisible();
+  expect(screen.queryByText('Objective completed')).not.toBeInTheDocument();
+  fireEvent.change(time, { target: { value: '21' } });
+  expect(screen.getByText('Objective completed')).toBeVisible();
+  expect(screen.getByText('Recorded score · Blue 1 · Red 30')).toBeVisible();
+  expect(screen.getByText('Customer portal · 75%')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Event device'), { target: { value: 'web-01' } });
+  expect(screen.queryByText('Objective completed')).not.toBeInTheDocument();
+  expect(screen.getByText('Showing the most recent retained events.')).toBeVisible();
+  expect(socket.emit.mock.calls).toHaveLength(requests);
+});
+
+test('keeps a private invitation through a transport retry and clears it on rejection', () => {
+  const { socket, receive } = mockSocket();
+  render(<App />);
+  receive('connect_error', { message: 'An approved invitation is required' });
+  const invitation = 'c'.repeat(64);
+  fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: invitation } });
+  fireEvent.click(screen.getByRole('button', { name: 'Redeem invitation' }));
+  const { auth } = io.mock.calls.at(-1)[1];
+  const handshake = jest.fn();
+  socket.active = true;
+  receive('connect_error', { message: 'websocket error' });
+  auth(handshake);
+  expect(handshake).toHaveBeenLastCalledWith({ invitation });
+
+  socket.active = false;
+  receive('connect_error', { message: 'Too many requests. Wait before trying again.', data: { code: 'rate_limited', retryAfter: 2 } });
+  expect(screen.getByRole('alert')).toHaveTextContent('Too many requests');
+  auth(handshake);
+  expect(handshake).toHaveBeenLastCalledWith({ invitation });
+
+  receive('connect_error', { message: 'An approved invitation is required' });
+  auth(handshake);
+  expect(handshake).toHaveBeenLastCalledWith({});
 });
 
 test('redeems private invitations through socket authentication and restricts room entry to the grant', () => {
@@ -212,6 +387,8 @@ test('operates the selected virtual machine, preserves command history and rende
   fireEvent.click(within(screen.getByRole('navigation', { name: 'Virtual consoles' })).getByRole('button', { name: 'dns-01' }));
   const input = screen.getByRole('textbox', { name: 'Virtual command' });
   const output = screen.getByRole('log', { name: 'Terminal output' });
+  expect(input.closest('.terminal-scroll')).toContainElement(output);
+  expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument();
   fireEvent.change(input, { target: { value: 'hostn' } });
   fireEvent.keyDown(input, { key: 'Tab' });
   expect(input).toHaveValue('hostname ');
@@ -234,6 +411,17 @@ test('operates the selected virtual machine, preserves command history and rende
   expect(output).toHaveTextContent('^C');
   fireEvent.keyDown(input, { key: 'l', ctrlKey: true });
   expect(output).not.toHaveTextContent('dns-01');
+  fireEvent.change(input, { target: { value: 'dns draft' } });
+  fireEvent.keyDown(input, { key: 'a', ctrlKey: true });
+  expect(input.selectionStart).toBe(0);
+  fireEvent.keyDown(input, { key: 'e', ctrlKey: true });
+  expect(input.selectionStart).toBe(9);
+  const consoles = within(screen.getByRole('navigation', { name: 'Virtual consoles' }));
+  fireEvent.click(consoles.getByRole('button', { name: 'web-01' }));
+  expect(screen.getByRole('textbox', { name: 'Virtual command' })).toHaveValue('');
+  fireEvent.change(screen.getByRole('textbox', { name: 'Virtual command' }), { target: { value: 'web draft' } });
+  fireEvent.click(consoles.getByRole('button', { name: 'dns-01' }));
+  expect(input).toHaveValue('dns draft');
 
   receive('room-snapshot', { ...blueRoom, phase: 'attack' });
   const incident = { id: 4, at: stamp + 16000, deviceId: 'web-01', unit: 'nginx', severity: 'warning', kind: 'incident',
@@ -246,7 +434,16 @@ test('operates the selected virtual machine, preserves command history and rende
   fireEvent.click(screen.getByRole('button', { name: 'Network' }));
   expect(screen.getByRole('heading', { name: 'dns-01' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Monitoring' }));
-  expect(within(screen.getByRole('region', { name: 'Monitoring' })).getByText(incident.message)).toBeInTheDocument();
+  const monitoring = within(screen.getByRole('region', { name: 'Monitoring' }));
+  expect(monitoring.getByText(incident.message)).toBeInTheDocument();
+  fireEvent.change(monitoring.getByLabelText('Event source'), { target: { value: incident.unit } });
+  fireEvent.change(monitoring.getByLabelText('Severity'), { target: { value: 'error' } });
+  expect(monitoring.queryByText(incident.message)).not.toBeInTheDocument();
+  fireEvent.change(monitoring.getByLabelText('Severity'), { target: { value: 'warning' } });
+  expect(monitoring.getByText(incident.message)).toBeInTheDocument();
+  fireEvent.change(monitoring.getByLabelText('From (local time)'), { target: { value: '2099-01-01T12:00' } });
+  expect(monitoring.queryByText(incident.message)).not.toBeInTheDocument();
+  fireEvent.change(monitoring.getByLabelText('From (local time)'), { target: { value: '' } });
   fireEvent.change(screen.getByRole('searchbox', { name: 'Search events' }), { target: { value: 'missing' } });
   expect(screen.queryByText(incident.message)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
@@ -275,6 +472,107 @@ test('operates the selected virtual machine, preserves command history and rende
   expect(screen.getByText(/51 availability points and 10 recovery points/)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Event timeline' })).toBeInTheDocument();
   expect(screen.queryByRole('textbox', { name: 'Virtual command' })).not.toBeInTheDocument();
+});
+
+test('creates and closes authoritative tabs, with private drafts and keyboard navigation', () => {
+  const { socket, receive } = mockSocket();
+  const matchId = 'afe863ad-0191-45fa-a60a-4289ce6a67db';
+  const initial = exercise.devices.map(({ id, terminal }) => ({ ...terminal, id, deviceId: id, entries: [] }));
+  enterExercise(receive, { ...blueRoom, matchId }, { ...exercise, terminalSessions: initial });
+  fireEvent.click(screen.getByRole('button', { name: 'Terminal' }));
+  const command = () => screen.getByRole('textbox', { name: 'Virtual command' });
+  fireEvent.change(command(), { target: { value: 'base draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'New tab' }));
+  const { action } = socket.emit.mock.calls.at(-1)[1];
+  expect(action).toMatchObject({ kind: 'terminal-open', deviceId: 'web-01' });
+  const tab = { ...initial[0], id: action.sessionId, cwd: '/tmp', entries: [
+    { command: 'pwd', result: { output: '/tmp', exitCode: 0, cwd: '/tmp', prompt: 'operator@web-01:/tmp$' } },
+  ] };
+  receive('simulation-snapshot', { ...exercise, terminalSessions: [...initial, tab] });
+  receive('simulation-reply', { roomId: room.roomId, matchId });
+  expect(command()).toHaveValue('');
+  expect(screen.getByRole('log', { name: 'Terminal output' })).toHaveTextContent('/tmp');
+  fireEvent.keyDown(command(), { key: 'ArrowUp' });
+  expect(command()).toHaveValue('pwd');
+  fireEvent.change(command(), { target: { value: 'other draft' } });
+  const extra = screen.getByRole('button', { name: /web-01 · Tab/ });
+  fireEvent.keyDown(extra, { key: 'Home' });
+  expect(screen.getByRole('button', { name: 'web-01' })).toHaveFocus();
+  expect(command()).toHaveValue('base draft');
+  fireEvent.click(extra);
+  expect(command()).toHaveValue('other draft');
+  fireEvent.keyDown(command(), { key: 'Enter' });
+  expect(socket.emit.mock.calls.at(-1)[1].action).toMatchObject({ kind: 'terminal', sessionId: tab.id, command: 'other draft' });
+  receive('simulation-reply', { roomId: room.roomId, matchId });
+  fireEvent.click(screen.getByRole('button', { name: 'Close active tab' }));
+  expect(socket.emit.mock.calls.at(-1)[1].action).toEqual({ kind: 'terminal-close', sessionId: tab.id });
+  receive('simulation-snapshot', { ...exercise, terminalSessions: initial });
+  receive('simulation-reply', { roomId: room.roomId, matchId });
+  expect(extra).not.toBeInTheDocument();
+  expect(command()).toHaveValue('base draft');
+});
+
+test('selects a multi-interface device from any projected segment', () => {
+  const { receive } = mockSocket();
+  const [web, dns] = exercise.devices;
+  enterExercise(receive, blueRoom, { ...exercise, devices: [
+    { ...web, interfaces: [...web.interfaces, { name: 'eth1', address: '198.51.100.40', segment: 'operations' }] }, dns,
+  ] });
+  fireEvent.click(screen.getByRole('button', { name: 'Network' }));
+  const graph = within(screen.getByRole('region', { name: 'Network topology' }));
+  const primary = graph.getByRole('button', { name: /web-01.*192\.0\.2\.20/ });
+  const secondary = graph.getByRole('button', { name: /web-01.*198\.51\.100\.40/ });
+  fireEvent.click(graph.getByRole('button', { name: /dns-01/ }));
+  expect(primary).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(secondary);
+  expect(primary).toHaveAttribute('aria-pressed', 'true');
+  expect(secondary).toHaveAttribute('aria-pressed', 'true');
+  expect(graph.getByText('Same device across segments')).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'web-01' })).toBeVisible();
+});
+
+test('updates the graph from projected knowledge and opens only an existing virtual console', () => {
+  const { socket, receive } = mockSocket();
+  const local = { ...exercise.devices[0], id: 'red-01', name: 'red-01', category: 'workstation', services: undefined };
+  const discovered = { ...exercise.devices[0], os: undefined, services: undefined, status: 'unknown', terminal: undefined };
+  const redRoom = { ...blueRoom, players: [{ ...owner, role: 'red', isReady: true }, { ...teammate, role: 'blue' }] };
+  const redView = { ...exercise, role: 'red', devices: [local], links: [], operational: true };
+  enterExercise(receive, redRoom, redView);
+  const navigation = screen.getByLabelText('Workspace view');
+  fireEvent.change(navigation, { target: { value: 'Network' } });
+  const graph = within(screen.getByRole('region', { name: 'Network topology' }));
+  expect(graph.queryByRole('button', { name: /web-01/ })).not.toBeInTheDocument();
+  expect(graph.queryByRole('button', { name: /dns-01/ })).not.toBeInTheDocument();
+  expect(within(navigation).queryByRole('option', { name: 'Firewall' })).not.toBeInTheDocument();
+
+  const observed = { ...redView, devices: [local, discovered], links: [
+    { from: local.id, to: discovered.id, probe: 'ICMP', reachable: true, at: stamp },
+  ] };
+  receive('simulation-snapshot', observed);
+  fireEvent.click(graph.getByRole('button', { name: 'Zoom in' }));
+  expect(graph.getByLabelText('Zoom level')).toHaveTextContent('125%');
+  fireEvent.click(graph.getByRole('button', { name: 'Fit to view' }));
+  expect(graph.getByLabelText('Zoom level')).toHaveTextContent('100%');
+  const pendingActions = socket.emit.mock.calls.length;
+  fireEvent.click(graph.getByRole('button', { name: /web-01/ }));
+  expect(screen.getByText(/No console access/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Open in Terminal' })).not.toBeInTheDocument();
+  expect(socket.emit).toHaveBeenCalledTimes(pendingActions);
+
+  receive('simulation-snapshot', { ...observed, devices: [
+    { ...local, terminal: { host: 'web-01', user: 'support', cwd: '/tmp' } }, discovered,
+  ] });
+  fireEvent.click(graph.getByRole('button', { name: /red-01/ }));
+  expect(screen.getByText(/This console is connected/)).toBeVisible();
+  fireEvent.click(graph.getByRole('button', { name: /web-01/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Open in Terminal' }));
+  const input = screen.getByRole('textbox', { name: 'Virtual command' });
+  expect(screen.getByText('support@web-01:/tmp$')).toBeVisible();
+  fireEvent.change(input, { target: { value: 'pwd' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(socket.emit).toHaveBeenLastCalledWith('simulation-action', {
+    roomId: room.roomId, credential: guest.credential, action: { kind: 'terminal', deviceId: 'red-01', command: 'pwd' },
+  });
 });
 
 test('uses phase- and role-filtered operations with server rejection and connection recovery', () => {

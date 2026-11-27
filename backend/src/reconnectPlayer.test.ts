@@ -59,7 +59,7 @@ async function createActiveMatch(socket: TestClient, id: string, guest: GuestSes
   socket.emit('joinRoom', request);
   socket.emit('set-player-role', { roomId: id, ...guest, role: 'red' });
   const partner = await connect();
-  const blue = await createSession(partner);
+  const blue = sessionManager.createSession();
   const joined = nextEvent(partner, 'room-snapshot');
   partner.emit('join-room', { roomId: id, credential: blue.credential });
   await joined;
@@ -99,14 +99,17 @@ async function expectRejected(args: unknown[], message: string): Promise<void> {
   client.emit('reconnectPlayer', ...args);
   await expect(error).resolves.toEqual({ message });
 
-  // A subsequent round trip checks the connection and drains earlier replies.
-  await createSession(client);
+  // Drain replies without using the guest-creation budget as a transport fence.
+  const drained = nextEvent(client, 'test-pong');
+  client.emit('test-ping');
+  await drained;
   expect(receivedMatchState).not.toHaveBeenCalled();
   expect(matchMembership()).toEqual(matchesBefore);
   expect(socketMembership()).toEqual(roomsBefore);
 }
 
 beforeAll(async () => {
+  io.on('connection', socket => socket.on('test-ping', () => socket.emit('test-pong')));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
 });
@@ -126,7 +129,7 @@ beforeEach(async () => {
   }
 
   const otherClient = await connect();
-  otherSession = await createSession(otherClient);
+  otherSession = sessionManager.createSession();
   await createActiveMatch(otherClient, otherRoomId, otherSession);
   await createActiveMatch(originalClient, roomId, session);
   client = await connect();

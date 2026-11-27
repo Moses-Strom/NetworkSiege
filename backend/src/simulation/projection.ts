@@ -1,8 +1,13 @@
 import type { Role, SimulationSnapshot } from '../../../shared';
 import { operator } from './filesystem';
 import { SimulationMatch } from './match';
-import { collector, external, portal, workstation } from './network';
+import { collector, enterpriseAdmin, enterpriseEmployee, external, portal, workstation } from './network';
+import { guidanceFor } from './observations';
+import { kernelAdvisory } from './kernel';
 import { calculateScore } from './scoring';
+import { contains } from './routing';
+import { enterpriseMaintenance } from './scoring';
+import { operationEvidence } from './teamOperations';
 
 export function projectSimulation(match: SimulationMatch, roomId: string, playerId: string, role: Role): SimulationSnapshot {
   const { network, phase } = match;
@@ -10,24 +15,53 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
   const blue = role === 'blue';
   const red = role === 'red';
   const details = blue || ended;
+  const observations = match.operational && !ended && (red || blue) ? match.playerObservations(playerId) : undefined;
   const hosts = [...network.hosts.values()].filter(({ id }) => match.operational
     ? ended || ((blue || red) && match.knows(playerId, role, id))
     : details || id === 'web-01');
+  const terminalSessions = match.operational && !ended && (blue || red)
+    ? match.terminalViews(playerId, hosts.map(({ id }) => id).filter((id) => red ? id === workstation : id !== workstation))
+    : undefined;
+  const remote = new Set(red ? terminalSessions?.map(({ host }) => host) : []);
+  const visibleIds = new Set(hosts.map(({ id }) => id));
   const devices: SimulationSnapshot['devices'] = hosts.map((host) => {
     const services = [...network.services.values()].filter((unit) => unit.deviceId === host.id)
       .filter((unit) => details || unit.id === portal)
       .map((unit) => {
         const required = details && match.operational && network.required.find(({ id }) => id === unit.id);
+        const dependencies = details ? unit.dependencies.flatMap((id) => {
+          const dependency = network.services.get(id);
+          return dependency && visibleIds.has(dependency.deviceId) ? [{ deviceId: dependency.deviceId, unit: dependency.unit }] : [];
+        }) : [];
         return {
           unit: unit.unit, port: unit.port, running: unit.startedAt !== null,
           available: required ? network.requiredAvailable(required.from, unit.id)
-            : network.available(details ? host.id : external, unit.id)
+            : network.available(details ? host.id : external, unit.id),
+          ...(dependencies.length > 0 && { dependencies }),
         };
       });
     const status = !host.online ? 'offline' : services.some((unit) => !unit.available) ? 'degraded' : 'operational';
+    const exposure = observations?.exposures.find(({ deviceId }) => deviceId === host.id);
+    const category = host.id === workstation ? 'workstation' : details
+      ? host.id === 'dns-01' ? 'dns' : host.id === 'soc-01' ? 'monitoring' : host.id === 'edge-01' ? 'router'
+        : [enterpriseAdmin, enterpriseEmployee].includes(host.id) ? 'workstation' : 'linux-server'
+      : remote.has(host.id) ? 'linux-server' : undefined;
+    const interfaces = network.editableRouting && red && !ended && host.id !== workstation
+      ? [...new Set([
+        ...(exposure?.targetAddress ? [exposure.targetAddress] : []),
+        ...(observations?.probes.flatMap((probe) =>
+          probe.to === host.id && probe.targetAddress ? [probe.targetAddress] : []) ?? []),
+      ])].map((address) => ({ name: 'Observed', address,
+        segment: network.segments.find(({ cidr }) => contains(cidr, address))?.id ?? '' }))
+      : host.interfaces.map(({ secondary, ...iface }) => iface);
     return {
-      id: host.id, name: host.id, interfaces: host.interfaces.map((iface) => ({ ...iface })), status,
+      id: host.id, name: host.id, interfaces,
+      ...(blue && !ended && network.editableRouting && { routeTable: network.routeStatus(host) }),
+      status: match.operational && red && !ended && host.id !== workstation ? 'unknown' : status,
+      ...(category && { category }),
       ...(details && { os: host.os.name, services }),
+      ...(!details && remote.has(host.id) && { os: host.os.name }),
+      ...(exposure && { exposure: { at: exposure.at, from: exposure.from, targetAddress: exposure.targetAddress, endpoints: exposure.endpoints } }),
       ...(!ended && (blue || (match.operational && red && host.id === workstation)) &&
         { terminal: match.operational ? match.console(playerId, host.id) : { user: operator.name, cwd: match.cwd(playerId, host.id) } }),
       ...(match.operational && blue && !ended && {
@@ -36,7 +70,7 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
     };
   });
   const links: SimulationSnapshot['links'] = [];
-  if (!match.operational || details) {
+  if (!match.operational || ended) {
     for (const [index, host] of hosts.entries()) {
       for (const target of hosts.slice(index + 1)) {
         links.push({ from: host.id, to: target.id, probe: 'ICMP',
@@ -44,8 +78,11 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
       }
     }
   }
-  if (hosts.some(({ id }) => id === 'web-01')) {
+  if ((!match.operational || details) && hosts.some(({ id }) => id === 'web-01')) {
     links.push({ from: external, to: 'web-01', probe: 'HTTP', reachable: network.available(external, portal) });
+  }
+  for (const probe of observations?.probes ?? []) {
+    if (visibleIds.has(probe.from) && visibleIds.has(probe.to)) links.push(probe);
   }
   const required = match.availability.status(network);
   const competition = match.competition;
@@ -53,7 +90,7 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
   const scoring = competitionScore ?? calculateScore(required, match.operational ? 0 : match.incidents.filter(({ recovered }) => recovered).length,
     match.incidents.filter(({ outcome }) => outcome === 'completed').length,
     match.incidents.filter(({ outcome }) => outcome === 'exhausted').length);
-  const collectorAvailable = network.available('soc-01', collector);
+  const collectorAvailable = network.available(network.routedScenario ? enterpriseAdmin : 'soc-01', collector);
   const events = match.events.filter((event) => ended ||
     (blue && !event.private && (event.deviceId === null || event.collected)) ||
     (!blue && event.kind === 'phase'))
@@ -64,12 +101,42 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
     }));
   const activeIncident = match.incidents.some(({ outcome, recovered }) =>
     (outcome === 'pending' || outcome === 'completed') && !recovered);
+  const detectionAlerts = blue && !ended ? match.detectionAlerts() : undefined;
+  const kernel = blue ? network.kernels.get('web-01') : undefined;
+  const guidance = match.guided && !ended
+    ? guidanceFor(match.difficulty, role, observations?.steps ?? [], blue && match.guidanceRecoveryVerified,
+      network.routedScenario ? undefined : network.inventory('web-01')?.verified, kernel && {
+        installed: kernel.defaultKernel === kernelAdvisory.fixed,
+        active: kernel.running === kernelAdvisory.fixed && kernel.deadline === undefined,
+        verified: kernel.verified,
+      }) : undefined;
+  if (guidance && blue && network.enterprise) {
+    guidance.push(
+      { text: 'Verify that each configured journal forwarder can reach the collector',
+        done: [...network.hosts.keys()].filter((id) => id !== workstation).every((id) => network.forwardingStatus(id) === 'connected') },
+      { text: 'Install and verify the tracked Ubuntu and Rocky security updates',
+        done: Object.keys(enterpriseMaintenance).every((id) => !!network.inventory(id)?.verified) },
+    );
+  }
+  if (guidance && blue && network.commerce) {
+    guidance.push({
+      text: match.difficulty === 'beginner' ? 'Inspect storefront, checkout, and notification health from an operations workstation'
+        : 'Review customer workflow health',
+      done: observations?.steps.includes('commerce') ?? false,
+    });
+    if (match.difficulty === 'beginner') guidance.push({
+      text: 'Verify the security update with checkout working', done: !!network.inventory('web-01')?.verified,
+    });
+  }
   return {
-    roomId, scenario: 'Small Business Portal', phase, role, serverNow: match.now,
+    roomId, scenario: network.commerce ? 'E-commerce Infrastructure' : network.enterprise ? 'Corporate Enterprise' :
+      network.kernels.size ? 'Small Business Portal · Kernel Maintenance' : 'Small Business Portal',
+    phase, role, serverNow: match.now,
     phaseEndsAt: phase === 'preparation' ? match.preparationEndsAt : match.endsAt,
     matchEndsAt: match.endsAt, devices, links, events,
+    ...(terminalSessions && { terminalSessions }),
     segments: network.segments.filter(({ id }) => match.operational
-      ? hosts.some(({ interfaces }) => interfaces.some(({ segment }) => segment === id))
+      ? devices.some(({ interfaces }) => interfaces.some(({ segment }) => segment === id)) || links.some(({ from }) => from === id)
       : details || id !== 'operations').map((segment) => ({ ...segment })),
     requiredServices: match.operational && !ended
       ? (blue ? required.map((service, index) => hosts.some((host) => service.id.startsWith(host.id + '/'))
@@ -81,6 +148,8 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
       assignedObjective: match.assignedObjective, objectiveNotice: match.objectiveNotice
     }),
     ...(blue && !ended && { monitoringOnline: collectorAvailable }),
+    ...(detectionAlerts && { detectionAlerts }),
+    ...(guidance && { guidance }),
     ...(ended ? { score: scoring.score } : blue ? { score: { blue: scoring.score.blue } } :
       red ? { score: { red: scoring.score.red } } : {}),
     ...(competition && (ended || blue || red) && {
@@ -88,9 +157,13 @@ export function projectSimulation(match: SimulationMatch, roomId: string, player
     }),
     ...(competition && ended && { availabilityHistory: competition.availabilityHistory() }),
     ...(competition && (blue || red) && { teamNotes: match.getNotes(role) }),
+    ...(competition && (blue || red) && {
+      teamOperations: match.operations.view(role),
+      ...(!ended && { teamEvidence: operationEvidence(match, playerId, role) }),
+    }),
     ...((red || ended) && {
       objectives: match.incidents.map(({ definition, outcome, resolvesAt }, index) => ({
-        id: definition.id, title: definition.title, description: match.operational ? [
+        id: definition.id, title: definition.title, description: match.operational && !network.routedScenario ? [
           'Keep a required portal unit stopped through the response window.',
           'Maintain a virtual remote session through the response window.',
           'Keep the portal in maintenance mode through the response window.'

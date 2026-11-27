@@ -10,6 +10,39 @@ const run = (match: SimulationMatch, command: string, role: 'red' | 'blue' = 'bl
 const support = 'ssh -i support-card support@portal.siege.test';
 const release = 'ssh -i release-card release@portal.siege.test';
 
+it.each([
+  { scenario: 'portal', device: 'web-01', unit: 'nginx', availability: 56, penalty: 1, affected: 1 },
+  { scenario: 'enterprise', device: 'internal-01', unit: 'intranet', availability: 58, penalty: 0, affected: 1 },
+  { scenario: 'commerce', device: 'db-01', unit: 'catalog-db', availability: 55, penalty: 1, affected: 4 },
+])('scores a deterministic idle round and a ten-second service outage in $scenario',
+  ({ scenario, device, unit, availability, penalty, affected }) => {
+    for (const difficulty of ['beginner', 'intermediate', 'advanced'] as const) {
+      const fixture = (seed: string) => new SimulationMatch(1000, 1, difficulty, true, seed, 5, true,
+        scenario === 'portal' && difficulty !== 'advanced', true, false, scenario === 'enterprise', scenario === 'commerce');
+      for (const seed of ['baseline-a', 'baseline-b', 'baseline-c']) {
+        const idle = fixture(seed);
+        idle.advance(idle.endsAt);
+        const completed = view(idle, 'blue');
+        expect(completed.score).toEqual({ blue: 60, red: 0 });
+        expect(completed.requiredServices.every(({ uptimePercent }) => uptimePercent === 100)).toBe(true);
+      }
+
+      const match = fixture('baseline-a');
+      match.advance(match.preparationEndsAt + 5000);
+      expect(run(match, `sudo systemctl stop ${unit}`, 'blue', device).exitCode).toBe(0);
+      expect(view(match, 'blue').requiredServices.filter(({ available }) => !available)).toHaveLength(affected);
+      match.advance(match.preparationEndsAt + 15000);
+      expect(run(match, `sudo systemctl start ${unit}`, 'blue', device).exitCode).toBe(0);
+      expect(view(match, 'blue').requiredServices.every(({ available }) => available)).toBe(true);
+      match.advance(match.endsAt);
+      const result = view(match, 'blue');
+      expect(result.debrief).toMatchObject({ availabilityPoints: availability, disruptionPoints: penalty });
+      expect(result.score).toEqual({ blue: availability - penalty, red: 0 });
+      expect(result.requiredServices.filter(({ uptimePercent }) => uptimePercent < 100)
+        .map(({ uptimePercent }) => uptimePercent)).toEqual(Array(affected).fill(81.8));
+    }
+  });
+
 it('scores reachable uptime and charges Blue once for the duration of its own outage', () => {
   const match = new SimulationMatch(1000, 1, 'hard', true, 'beta', 5, true);
   for (const command of ['ufw deny 80', 'ufw allow 80', 'ufw allow 22', 'ufw enable']) {
@@ -78,6 +111,31 @@ it('keeps discovery and console access per player, with deterministic seeded add
   expect(view(match, 'red', 'teammate').devices.map(({ id }) => id)).toEqual(['red-01']);
   expect(run(start('beta1'), 'dig portal.siege.test', 'red').output).toContain('192.0.2.20');
   expect(run(match, support, 'red').output).toContain('opens in Attack');
+});
+
+it('projects intermediate milestones and evaluates only authorized, surfaced evidence for guided Blue', () => {
+  const match = new SimulationMatch(1000, 1, 'intermediate', true, 'beta', 5);
+  const progress = (role: Role, id: string = role) => view(match, role, id).guidance?.map(({ done }) => done);
+  expect(progress('red')).toEqual([false, false, false]);
+  expect(progress('spectator')).toBeUndefined();
+  expect(run(match, 'nmap -sn invalid-subnet', 'red').exitCode).toBe(1);
+  expect(progress('red')).toEqual([false, false, false]);
+  expect(run(match, 'nmap portal.siege.test', 'red').exitCode).toBe(0);
+  expect(progress('red')).toEqual([true, true, false]);
+  for (const command of ['ufw deny 80', 'ufw allow 22', 'ufw logging on', 'ufw enable']) {
+    expect(run(match, 'sudo ' + command).exitCode).toBe(0);
+  }
+  expect(run(match, 'curl http://portal.siege.test', 'red').exitCode).toBe(1);
+  expect(progress('red')).toEqual([true, true, false]);
+  expect(run(match, 'journalctl -u ufw | grep unrelated').exitCode).toBe(1);
+  expect(progress('blue')).toEqual([false, false, false]);
+  expect(run(match, 'journalctl -u ufw | grep "UFW BLOCK"').output).toContain('UFW BLOCK');
+  expect(progress('blue')).toEqual([false, true, false]);
+  expect(progress('blue', 'other-blue')).toEqual([false, false, false]);
+  const advanced = new SimulationMatch(1000, 1, 'advanced', true, 'beta', 5);
+  expect(run(advanced, 'whoami', 'red').exitCode).toBe(0);
+  expect(view(advanced, 'red').guidance).toBeUndefined();
+  expect(view(advanced, 'blue').guidance).toBeUndefined();
 });
 
 it('uses ordered UFW ingress and egress policy for probes, logs, collection and scoring', () => {

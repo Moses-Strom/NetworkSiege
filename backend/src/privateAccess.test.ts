@@ -14,7 +14,7 @@ const clients: Socket[] = [];
 const origin = 'https://exercise.example.ts.net';
 const directory = mkdtempSync(path.join(tmpdir(), 'network-siege-test-'));
 const file = path.join(directory, 'testers.json');
-const tokens = Array.from({ length: 6 }, () => randomBytes(32).toString('hex'));
+const tokens = Array.from({ length: 7 }, () => randomBytes(32).toString('hex'));
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const config = { maxRedPlayers: 1, maxBluePlayers: 1, maxSpectators: 0,
   difficulty: 'hard', durationMinutes: 1, preparationSeconds: 5, ruleset: 'operational', seed: 'test' };
@@ -132,7 +132,8 @@ beforeAll(async () => {
     manifestEntry(tokens[2], 'other', false),
     manifestEntry(tokens[3], 'reserved', false, true),
     manifestEntry(tokens[4], 'sequential', true),
-    manifestEntry(tokens[5], 'sequential', false)
+    manifestEntry(tokens[5], 'sequential', false),
+    manifestEntry(tokens[6], 'bounded-requests', true)
   ]));
   writeFileSync(file + '.invalid', '{}');
   backend = loadBackend();
@@ -219,6 +220,30 @@ it('requires expiring one-time invitations, binds packets to the authenticated s
   await expect(call(replacement, 'get-room-info', { roomId: 'reserved', credential: participant.credential }, 'error'))
     .resolves.toMatchObject({ message: 'Invalid or expired session' });
   await denied({ credential: participant.credential }, required);
+});
+
+it('keeps authorized admission and reconnect available after a bounded set of invalid requests', async () => {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await denied({ invitation: 'invalid' }, 'An approved invitation is required');
+    await denied({ recovery: 'invalid' }, 'Recovery code was rejected');
+  }
+  const host = await redeem(tokens[6]);
+  const room = { roomId: 'bounded-requests', credential: host.credential };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await expect(call(host.socket, 'create-room', room, 'error'))
+      .resolves.toEqual({ message: 'Invalid room creation payload' });
+    await expect(call(host.socket, 'issue-recovery-code', { ...room, extra: true }, 'error'))
+      .resolves.toEqual({ message: 'Invalid recovery code request' });
+  }
+  await expect(call(host.socket, 'create-room', { ...room, config }, 'room-created'))
+    .resolves.toEqual({ roomId: room.roomId });
+  await call(host.socket, 'join-room', room, 'room-snapshot');
+  const returning = open({ credential: host.credential });
+  const connected = next(returning, 'connect');
+  returning.connect();
+  await connected;
+  await expect(call(returning, 'reconnectPlayer', { credential: host.credential }, 'reconnect-success'))
+    .resolves.toMatchObject({ roomId: room.roomId });
 });
 
 it('allows a host to start three sequential matches and rejects duplicates until the last member leaves', async () => {

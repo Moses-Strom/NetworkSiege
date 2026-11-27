@@ -30,6 +30,11 @@ yarn-error.log*
 *.db-journal
 *.sqlite-wal
 *.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-wal
+*.db-shm
+.release/
 
 # Temporary files
 *.tmp

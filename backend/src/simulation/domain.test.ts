@@ -1,5 +1,5 @@
 import { operator, VirtualFilesystem } from './filesystem';
-import { authentication, dns, external, portal, VirtualNetwork } from './network';
+import { authentication, dns, external, forwardingConfig, portal, VirtualNetwork } from './network';
 import { interpret, TerminalContext } from './terminal';
 
 const now = 1_000;
@@ -58,6 +58,23 @@ it('uses policy, service dependencies and DNS independently', () => {
   expect(net.allowsScenarioChange()).toBe(false);
 });
 
+it('honors the selected collector address and host firewall for journal forwarding', () => {
+  const network = new VirtualNetwork(now, true, 'interfaces', 'beginner');
+  const web = network.getHost('web-01');
+  const soc = network.getHost('soc-01');
+  web.fs.systemFile(forwardingConfig, 'Collector=192.0.2.60', now);
+  network.reloadForwarder(web);
+  expect(network.forwardingStatus(web.id)).toBe('unreachable');
+  network.enableDualHomedCollector();
+  expect(network.forwardingStatus(web.id)).toBe('connected');
+  expect(network.sourceAddress(soc.id, web, web.interfaces[0].address)).toBe('192.0.2.60');
+  expect(network.sourceAddress(soc.id, network.getHost('dns-01'), '198.51.100.53')).toBe('198.51.100.60');
+  soc.firewall.configure(['deny', '19532/tcp']);
+  soc.firewall.configure(['enable']);
+  expect(network.forwardingStatus(web.id)).toBe('unreachable');
+  expect(network.reachable(web.id, soc, web.interfaces[0].address)).toBe(false);
+});
+
 it('runs the supported literal CLI subset and rejects shell constructs, options and unknown targets', () => {
   const network = new VirtualNetwork(now);
   const context: TerminalContext = {
@@ -89,4 +106,29 @@ it('runs the supported literal CLI subset and rejects shell constructs, options 
     expect(run(command).exitCode).toBe(1);
   }
   expect(run('pwd').cwd).toBe('/etc');
+});
+
+it('filters only authorized virtual file and journal data through a bounded literal pipeline', () => {
+  const network = new VirtualNetwork(now);
+  network.getHost('web-01').fs.systemFile('/etc/shadow', 'root:protected', now, 0o600);
+  const run = (line: string) => interpret({
+    cwd: operator.home, host: network.getHost('web-01'), network, now,
+    log: (unit) => unit === 'nginx' ? 'Portal ready\nPortal stopped | offline\nDNS ready' : '',
+    service: () => '', portalConfig: () => '',
+  }, line);
+  expect(run('grep web /etc/hostname').output).toBe('web-01');
+  expect(run('grep -i WEB /etc/hostname').output).toBe('web-01');
+  expect(run('cat /etc/hostname|grep -i WEB').output).toBe('web-01');
+  expect(run('journalctl -u nginx | grep "stopped | offline"').output).toBe('Portal stopped | offline');
+  expect(run('journalctl -u nginx | grep absent')).toMatchObject({ output: '', exitCode: 1 });
+  expect(run('grep web').output).toContain('file or piped input');
+  for (const line of ['grep root /etc/shadow', 'cat /etc/shadow | grep root']) {
+    expect(run(line)).toMatchObject({ output: expect.stringContaining('Permission denied'), exitCode: 1 });
+  }
+  for (const line of ['grep -x web /etc/hostname', 'cat /etc/hostname || grep web', 'grep x | grep y',
+    'cat /etc/hostname | grep web /etc/hostname', 'cat /etc/hostname | grep web | grep web',
+    'touch /tmp/unsupported | grep x', 'cat /etc/hostname | grep "$(pwd)"']) {
+    expect(run(line).exitCode).toBe(1);
+  }
+  expect(run('cat /tmp/unsupported').output).toContain('No such file');
 });

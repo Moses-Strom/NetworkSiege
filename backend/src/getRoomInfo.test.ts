@@ -57,8 +57,10 @@ async function expectRejected(socket: TestClient, args: unknown[], message: stri
     socket.emit('get-room-info', ...args);
     await expect(error).resolves.toEqual({ message });
 
-    // The next reply on this socket also drains any room-info sent after the error.
-    await createSession(socket);
+    // Drain replies without using the guest-creation budget as a transport fence.
+    const drained = nextEvent(socket, 'test-pong');
+    socket.emit('test-ping');
+    await drained;
     expect(receivedRoomInfo).not.toHaveBeenCalled();
     expect(snapshotState()).toEqual(before);
   } finally {
@@ -67,6 +69,7 @@ async function expectRejected(socket: TestClient, args: unknown[], message: stri
 }
 
 beforeAll(async () => {
+  io.on('connection', socket => socket.on('test-ping', () => socket.emit('test-pong')));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
 });
@@ -101,8 +104,9 @@ beforeEach(async () => {
   });
   await expect(created).resolves.toEqual({ roomId });
 
+  const joined = nextEvent(owner, 'room-snapshot');
   owner.emit('join-room', { roomId, credential: ownerSession.credential });
-  await createSession(owner);
+  await joined;
   expect([...getActiveMatches().get(roomId)!.players.keys()]).toEqual([ownerSession.playerId]);
   expect(io.sockets.adapter.rooms.get(lobbyChannel(roomId))).toEqual(new Set([owner.id]));
 });

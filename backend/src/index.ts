@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { ErrorRequestHandler } from 'express';
 import http from 'http';
 import { Server, Socket } from 'socket.io';
 import path from 'path';
@@ -8,10 +8,12 @@ import { clearAllMatchRooms, MatchManager, validatePlayerAuthorization } from '.
 import { matchIdSchema } from './matchArchive';
 import { SessionManager } from './sessionManager';
 import { PrivateAccess, readInvitations } from './privateAccess';
-import { historyCursor, Persistence, roomId as roomIdSchema } from './persistence';
+import { historyCursor, inviteHash, Persistence, roomId as roomIdSchema } from './persistence';
+import { recoverHandshake } from './recovery';
+import { address, handshakeError, listen, logRequestFailure, RateLimitError, RequestError, RequestLimits, respondToError } from './requestSecurity';
 
 const nonblank = z.string().refine((value) => value.trim().length > 0);
-const roomRequest = z.object({ roomId: z.string().max(256).pipe(nonblank), credential: nonblank });
+const roomRequest = z.object({ roomId: z.string().max(256).pipe(nonblank), credential: z.string().max(256).pipe(nonblank) });
 
 const createRoomPayloadSchema = roomRequest.extend({
   credential: z.string().regex(/^[0-9a-f]{64}$/),
@@ -19,6 +21,7 @@ const createRoomPayloadSchema = roomRequest.extend({
 });
 const matchRequest = roomRequest.extend({ matchId: matchIdSchema.optional() });
 const readyRequest = matchRequest.extend({ playerId: nonblank, isReady: z.boolean() });
+const releaseSeatRequest = matchRequest.extend({ credential: inviteHash, targetId: z.string().uuid() }).strict();
 const roleRequest = matchRequest.extend({ playerId: nonblank, role: RoleSchema });
 const historyRequest = z.object({
   credential: z.string().regex(/^[0-9a-f]{64}$/), roomId: roomIdSchema.optional(),
@@ -56,6 +59,7 @@ function privateDeployment() {
 }
 
 const privateSettings = privateDeployment();
+const limits = new RequestLimits();
 const serving = require.main === module;
 const configuredDbPath = process.env.SIEGE_DB_PATH;
 if (serving && configuredDbPath !== undefined && !configuredDbPath.trim()) {
@@ -65,9 +69,12 @@ const dbFile = path.resolve(configuredDbPath ?? path.join(__dirname, '../../data
 const storage = serving ? new Persistence(dbFile, JSON.stringify([mode, privateSettings?.file, privateSettings?.origin])) : undefined;
 
 const app = express();
+app.disable('x-powered-by');
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: privateSettings?.origin ?? '*', methods: ['GET', 'POST'] }
+  cors: { origin: privateSettings?.origin ?? '*', methods: ['GET', 'POST'] },
+  maxHttpBufferSize: 64 * 1024,
+  connectTimeout: 10_000,
 });
 
 let privateAccess: PrivateAccess | undefined;
@@ -80,9 +87,39 @@ try {
       sessionManager, storage);
   }
   if (storage && !privateAccess && storage.loadGrants().length) throw new Error('Unexpected grants in a public database');
-  privateAccess?.install(io);
+  io.use((socket, next) => {
+    socket.use((_, accept) => {
+      try { limits.take('packets', socket.id); }
+      catch (error) { respondToError(socket, 'packet', error); return; }
+      accept();
+    });
+    next();
+  });
+  privateAccess?.install(io, limits);
+  if (!privateAccess) io.use((socket, next) => {
+    const auth = socket.handshake.auth;
+    try {
+      if (auth.recovery === undefined) {
+        const credential = inviteHash.safeParse(auth.credential);
+        if (!credential.success || !sessionManager.validateSession(credential.data)) {
+          limits.take('admission', address(socket));
+        }
+        return next();
+      }
+      limits.take('recovery', address(socket));
+      const identity = recoverHandshake(sessionManager, auth);
+      if (!identity) throw new RequestError('Recovery code was rejected');
+      socket.data.recoveredIdentity = identity;
+    } catch (error) {
+      return next(handshakeError('admission', error));
+    } finally {
+      delete auth.recovery;
+      delete auth.nonce;
+    }
+    return next();
+  });
   matchManager = new MatchManager(io, sessionManager, Date.now, storage,
-    (id, room) => mode !== 'private' || privateAccess?.roomGranted(id, room) === true);
+    (id, room) => mode !== 'private' || privateAccess?.roomGranted(id, room) === true, limits);
 } catch (error) {
   if (!storage) throw error;
   storage.close();
@@ -90,6 +127,11 @@ try {
 }
 
 const health = { message: 'Network Siege Backend is running', status: 'healthy' };
+app.use((req, _res, next) => {
+  try { limits.take('http', req.socket.remoteAddress ?? 'unknown'); }
+  catch (error) { next(error); return; }
+  next();
+});
 app.get('/', (req, res, next) => {
   res.vary('Accept');
   if (req.accepts(['json', 'html']) === 'html') {
@@ -100,10 +142,25 @@ app.get('/', (req, res, next) => {
 });
 app.use(express.static(path.join(__dirname, '../../frontend/build')));
 app.get('/', (_req, res) => res.json(health));
+const httpError: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
+  if (error instanceof RateLimitError) {
+    res.set('Retry-After', String(error.retryAfter)).status(429).json({ code: 'rate_limited', message: error.message });
+    return;
+  }
+  logRequestFailure('http');
+  if (res.headersSent) { res.destroy(); return; }
+  res.status(500).json({ code: 'internal_error', message: 'Could not process request' });
+};
+app.use(httpError);
 
-function emitError(socket: Socket, error: unknown): void {
-  socket.emit('error', { message: error instanceof Error ? error.message : 'Could not process request' });
+function authenticate(socket: Socket, credential: string) {
+  const session = sessionManager.validateSession(credential);
+  if (session) return session;
+  limits.take('auth', address(socket));
+  throw new RequestError('Invalid or expired session');
 }
+
+const adminEvents = new Set(['release-inactive-seat', 'recover-private-host', 'start-match', 'prepare-rematch']);
 
 function handleRoomAction<T extends { roomId: string; credential: string; playerId?: string }>(
   socket: Socket,
@@ -113,71 +170,69 @@ function handleRoomAction<T extends { roomId: string; credential: string; player
   membershipRequired: string,
   action: (data: T) => void
 ): void {
-  socket.on(event, (data: unknown): void => {
+  listen(socket, event, (data) => {
     const payload = schema.safeParse(data);
     if (!payload.success) {
       socket.emit('error', { message: invalidPayload });
       return;
     }
     const { roomId, credential, playerId } = payload.data;
-    const session = sessionManager.validateSession(credential);
-    if (!session) {
-      socket.emit('error', { message: 'Invalid or expired session' });
-      return;
-    }
+    const session = authenticate(socket, credential);
     const membership = validatePlayerAuthorization(session, roomId, playerId ?? session.playerId);
     if (!membership || !matchManager.isConnectedMember(socket, membership.room, membership.player)) {
       socket.emit('error', { message: membershipRequired });
       return;
     }
-    try {
-      action(payload.data);
-    } catch (error) {
-      emitError(socket, error);
+    if (event !== 'simulation-action') {
+      limits.take(adminEvents.has(event) ? 'admin' : 'lobby', session.playerId);
     }
+    action(payload.data);
   });
 }
 
 function handleHistory<T extends { credential: string; roomId?: string }>(socket: Socket, event: string,
   schema: z.ZodType<T, z.ZodTypeDef, unknown>, read: (playerId: string, data: T, database: Persistence) => void) {
-  socket.on(event, (data: unknown): void => {
+  listen(socket, event, (data) => {
     const payload = schema.safeParse(data);
     if (!payload.success) {
       socket.emit('error', { message: 'Invalid match history request' });
       return;
     }
-    const session = sessionManager.validateSession(payload.data.credential);
-    if (!session) {
-      socket.emit('error', { message: 'Invalid or expired session' });
-      return;
-    }
+    const session = authenticate(socket, payload.data.credential);
     const { roomId } = payload.data;
     if (!storage || (privateAccess && (!roomId || !privateAccess.roomGranted(session.playerId, roomId)))) {
       socket.emit('error', { message: 'Match history is unavailable' });
       return;
     }
-    try {
-      read(session.playerId, payload.data, storage);
-    } catch (error) {
-      console.error('Cannot read Network Siege match history: ' + (error as Error).message);
-      socket.emit('error', { message: 'Match history is unavailable' });
-    }
+    limits.take('archive', session.playerId);
+    read(session.playerId, payload.data, storage);
   });
 }
 
 io.on('connection', (socket) => {
   if (privateAccess) socket.emit('private-access', privateAccess.describe(socket));
-  socket.on('create-session', () => {
-    try {
-      const session = mode === 'private' ? privateAccess?.session(socket) : sessionManager.createSession();
-      if (!session) throw new Error('Reconnect using your approved session');
-      socket.emit('session-created', session);
-    } catch (error) {
-      emitError(socket, error);
+  if (socket.data.recoveredIdentity) {
+    socket.emit('identity-recovered', socket.data.recoveredIdentity);
+    delete socket.data.recoveredIdentity;
+  }
+  listen(socket, 'issue-recovery-code', (data) => {
+    const request = z.object({ credential: inviteHash }).strict().safeParse(data);
+    if (!request.success) {
+      socket.emit('error', { message: 'Invalid recovery code request' });
+      return;
     }
+    const session = authenticate(socket, request.data.credential);
+    limits.take('admin', session.playerId);
+    socket.emit('recovery-code', { recovery: sessionManager.issueRecoveryCode(request.data.credential) });
+  });
+  listen(socket, 'create-session', () => {
+    if (!privateAccess) limits.take('guest', address(socket));
+    const session = privateAccess ? privateAccess.session(socket) : sessionManager.createSession();
+    if (!session) throw new RequestError('Reconnect using your approved session');
+    socket.emit('session-created', session);
   });
 
-  socket.on('create-room', (data: unknown) => {
+  listen(socket, 'create-room', (data) => {
     const payload = createRoomPayloadSchema.safeParse(data);
     if (!payload.success) {
       socket.emit('error', { message: 'Invalid room creation payload' });
@@ -185,29 +240,30 @@ io.on('connection', (socket) => {
     }
 
     const { roomId, config, credential } = payload.data;
-    const session = sessionManager.validateSession(credential);
-    if (!session) {
-      socket.emit('error', { message: 'Invalid or expired session' });
-      return;
-    }
-
-    try {
-      if (mode === 'private') {
-        if (config.ruleset === 'classic') throw new Error('Private testing uses the operational exercise');
-        if (!privateAccess?.canCreateRoom(session.playerId, roomId)) {
-          throw new Error('Room creation is unavailable for this invitation');
-        }
+    const session = authenticate(socket, credential);
+    if (privateAccess) {
+      if (config.ruleset === 'classic') throw new RequestError('Private testing uses the operational exercise');
+      if (!privateAccess.canCreateRoom(session.playerId, roomId)) {
+        throw new RequestError('Room creation is unavailable for this invitation');
       }
-      matchManager.createRoom(roomId, config, session.playerId);
-      socket.emit('room-created', { roomId });
-    } catch (error) {
-      emitError(socket, error);
     }
+    limits.take('room', session.playerId);
+    matchManager.createRoom(roomId, config, session.playerId);
+    socket.emit('room-created', { roomId });
   });
 
   handleRoomAction(socket, 'leave-room', roomRequest,
     'Invalid room leave payload', 'Authentication required to leave room',
     ({ roomId }) => matchManager.leaveRoom(socket, roomId));
+
+  handleRoomAction(socket, 'release-inactive-seat', releaseSeatRequest,
+    'Invalid seat release payload', 'Authentication required to release an inactive seat',
+    ({ roomId, matchId, targetId }) => matchManager.releaseInactiveSeat(socket, roomId, matchId, targetId));
+
+  handleRoomAction(socket, 'recover-private-host', historyRequest.extend({ roomId: roomIdSchema, matchId: matchIdSchema.optional() }),
+    'Invalid host recovery payload', 'Authentication required to recover room ownership',
+    ({ roomId, matchId }) => matchManager.recoverPrivateHost(socket, roomId, matchId,
+      (id) => privateAccess?.canCreateRoom(id, roomId) === true));
 
   handleRoomAction(socket, 'start-match', matchRequest,
     'Invalid start match payload', 'Authentication required to start match',
@@ -245,9 +301,9 @@ io.on('connection', (socket) => {
 });
 
 if (serving) {
-  storage?.failOnWriteError((error) => {
+  storage?.failOnWriteError(() => {
     // Abort before a failed update can be acknowledged or uncommitted state can be projected.
-    console.error(`Network Siege database write failed at ${dbFile}: ${(error as Error).message}`);
+    logRequestFailure('database-write');
     process.exit(1);
   });
   let shuttingDown = false;
@@ -255,8 +311,8 @@ if (serving) {
     if (shuttingDown) return;
     shuttingDown = true;
     clearAllMatchRooms();
-    void io.close().then(() => storage?.close()).catch((error: Error) => {
-      console.error('Network Siege shutdown failed: ' + error.message);
+    void io.close().then(() => storage?.close()).catch(() => {
+      logRequestFailure('shutdown');
       process.exitCode = 1;
     });
   };

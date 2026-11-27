@@ -1,8 +1,12 @@
 import { randomUUID, randomBytes, createHash } from 'crypto';
 import type { Persistence, StoredGrant } from './persistence';
+import { RequestError } from './requestSecurity';
+
+const sessionDuration = 24 * 60 * 60 * 1000;
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
 // Define a custom error for session-related issues
-export class SessionError extends Error {
+export class SessionError extends RequestError {
   constructor(message: string) {
     super(message);
     this.name = 'SessionError';
@@ -25,11 +29,13 @@ export interface Session {
   
   // Revocation status - true if session has been revoked
   isRevoked: boolean;
+  recoveryHash?: string;
 }
 
 export class SessionManager {
   private readonly sessions = new Map<string, Session>();
   private readonly players = new Map<string, Session>();
+  private readonly recoveryCodes = new Map<string, Session>();
   
   constructor(private readonly approved = (_playerId: string) => true, private readonly storage?: Persistence) {
     for (const session of storage?.loadSessions() ?? []) this.remember(session);
@@ -38,10 +44,20 @@ export class SessionManager {
   private remember(session: Session) {
     this.sessions.set(session.credentialHash, session);
     this.players.set(session.playerId, session);
+    if (session.recoveryHash) this.recoveryCodes.set(session.recoveryHash, session);
   }
 
   hasPlayer(playerId: string) {
     return this.players.has(playerId);
+  }
+
+  inactiveAuthorization(playerId: string): 'expired' | 'revoked' | undefined {
+    const session = this.players.get(playerId);
+    if (!session) return undefined;
+    this.approved(playerId); // A private grant check can record an explicit operator revocation.
+    if (session.isRevoked) return 'revoked';
+    if (Date.now() >= session.expiresAt.getTime()) return 'expired';
+    return undefined;
   }
 
   revokePlayer(playerId: string) {
@@ -49,6 +65,8 @@ export class SessionManager {
     if (!session || session.isRevoked) return;
     this.storage?.revoke(playerId);
     session.isRevoked = true;
+    if (session.recoveryHash) this.recoveryCodes.delete(session.recoveryHash);
+    session.recoveryHash = undefined;
   }
 
   validateGrantRecords(grants: ReadonlyMap<string, StoredGrant>) {
@@ -74,7 +92,7 @@ export class SessionManager {
     const credentialHash = createHash('sha256').update(credential).digest('hex');
     
     // Set session expiration to 24 hours from creation
-    const expiresAt = new Date(now + 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(now + sessionDuration);
     
     // Create and store the session 
     const session: Session = {
@@ -111,12 +129,7 @@ export class SessionManager {
     }
     
     // Check if session has expired
-    if (Date.now() >= session.expiresAt.getTime()) {
-      // Mark as revoked and remove from store to prevent reuse
-      this.revokePlayer(session.playerId);
-      if (!this.storage) this.sessions.delete(credentialHash);
-      return null;
-    }
+    if (Date.now() >= session.expiresAt.getTime()) return null;
     
     // Session is valid 
     return session;
@@ -139,9 +152,9 @@ export class SessionManager {
     const now = new Date();
     for (const [credential, session] of this.sessions.entries()) {
       if (now >= session.expiresAt || session.isRevoked) {
-        this.revokePlayer(session.playerId);
+        if (this.storage) continue;
         this.sessions.delete(credential);
-        if (!this.storage) this.players.delete(session.playerId);
+        this.players.delete(session.playerId);
       }
     }
   }
@@ -150,7 +163,8 @@ export class SessionManager {
    * Gets the current number of active sessions
    */
   getActiveSessionCount(): number {
-    return this.sessions.size;
+    const now = Date.now();
+    return [...this.sessions.values()].filter((session) => !session.isRevoked && now < session.expiresAt.getTime()).length;
   }
 
   /**
@@ -177,6 +191,39 @@ export class SessionManager {
     const credential = randomBytes(32).toString('hex');
     const replacement = { ...session, credentialHash: createHash('sha256').update(credential).digest('hex') };
     this.storage?.rotate(replacement);
+    this.sessions.delete(session.credentialHash);
+    this.remember(replacement);
+    return { playerId: session.playerId, credential };
+  }
+
+  issueRecoveryCode(credential: string): string {
+    const session = this.validateSession(credential);
+    if (!session || !this.storage) throw new SessionError('Recovery codes require an active saved guest identity');
+    const recovery = randomBytes(32).toString('hex');
+    const hash = digest(recovery);
+    this.storage.setRecoveryCode(session.playerId, hash);
+    if (session.recoveryHash) this.recoveryCodes.delete(session.recoveryHash);
+    session.recoveryHash = hash;
+    this.recoveryCodes.set(hash, session);
+    return recovery;
+  }
+
+  recoverIdentity(recovery: string, nonce: string) {
+    if (!this.storage) return undefined;
+    const recoveryHash = digest(recovery);
+    const credential = digest('Network Siege session recovery\0' + recovery + nonce);
+    // The same browser can finish a recovery after losing the reply. It already
+    // knows both values needed to derive the current ordinary session credential.
+    const current = this.validateSession(credential);
+    if (current) return { playerId: current.playerId, credential };
+    const session = this.recoveryCodes.get(recoveryHash);
+    if (!session || session.isRevoked || !this.approved(session.playerId)) return undefined;
+    const replacement = {
+      ...session, credentialHash: digest(credential), expiresAt: new Date(Date.now() + sessionDuration),
+      recoveryHash: undefined,
+    };
+    this.storage.recoverSession(replacement, recoveryHash);
+    this.recoveryCodes.delete(recoveryHash);
     this.sessions.delete(session.credentialHash);
     this.remember(replacement);
     return { playerId: session.playerId, credential };

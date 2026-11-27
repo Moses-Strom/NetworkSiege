@@ -1,104 +1,28 @@
-# Network Siege Architecture
+# Network Siege architecture
 
-## Overview
-Network Siege is a browser-based red-team vs blue-team cybersecurity game featuring realistic defensive configurations, simulated adversary scenarios, network monitoring, and competitive scoring. The application will combine real-world security concepts with engaging gameplay elements.
+See the [Beta 1.0 acceptance matrix](docs/BETA_1_0.md#acceptance-matrix) for the tested release scope and remaining deployment checks.
 
-## Core Components
+Network Siege serves a React and TypeScript workspace from an Express backend. Socket.IO carries validated requests, private terminal replies, and role-filtered projections. The backend is the authoritative writer for each match. Shared Zod schemas validate socket payloads and settings.
 
-### 1. Frontend (React + TypeScript)
-- **Framework**: React with TypeScript for type safety
-- **UI Library**: Material UI or Tailwind CSS for component design
-- **State Management**: Redux Toolkit or Context API for managing game state
-- **Routing**: React Router for navigation between game sections
-- **Visualization**: D3.js or SVG-based network mapping for the interactive map
+## Match state and persistence
 
-### 2. Backend (Python FastAPI)
-- **Framework**: FastAPI for asynchronous web services with automatic API documentation
-- **Database**: PostgreSQL (planned) for persistent storage of game state, scores, and configurations
-- **Authentication**: JWT tokens for user session management
-- **Real-time Communication**: WebSocket support for live event updates
+The server binds live requests to an authenticated connection and validates room membership, round identity, role, phase, and gameplay action limits. SQLite uses a single exclusive writer and a rollback journal. Each accepted gameplay change is checkpointed before acknowledgment. Absolute deadlines advance preparation, attack, objective response windows, and virtual reboots. Startup validates each snapshot and advances elapsed deadlines before accepting traffic. Completion writes the room checkpoint, immutable archive, and participant index in one transaction. Offline maintenance verifies stored hashes and prepares a backup for a recovery boot. [Persistence operations](docs/PERSISTENCE.md)
 
-### 3. Network Simulation Engine
-- **Core Logic**: Simulated network behavior with realistic attack patterns
-- **Event System**: Security event generation and propagation through the network
-- **Status Management**: Device/service status simulation (online/offline, compromised)
+Older rounds retain their original simulation markers and scoring version. The Corporate Enterprise scenario and its historical package fixture date have their own snapshot markers. Competition v5 records the expanded availability and maintenance awards. Rematches share the room and seat assignments and create a new round ID and simulation. [Development direction](docs/DEVELOPMENT_DIRECTION.md)
 
-## Key Features Implementation Plan
+E-commerce Infrastructure uses Competition v6. The simulation clock schedules synthetic customer activity, and the same virtual dependency checks drive transaction admission, terminal health, and uptime. The round checkpoint stores bounded orders and detection evidence alongside the existing events and score history. [E-commerce scenario](docs/OPERATIONAL_SCENARIO.md#e-commerce-infrastructure)
 
-### Interactive Network Map
-- Visual representation of network topology
-- Devices: Firewall, Web Server, Logging Server, etc.
-- Clickable devices for detailed information
-- Color-coded status indicators (green=healthy, yellow=warning, red=compromised)
+## Team Operations
 
-### Device Selection and Status Panel
-- Selectable network devices
-- Detailed service status panel showing current state
-- Real-time updates of device statuses
+- Each operational round owns private Red and Blue task, investigation, note and discovery collections. Records carry a stable ID, creator identity, timestamps and revision. Task and investigation assignments refer to a same-team guest in the current roster. Existing records retain identity and display name through disconnects and departures.
+- The normal simulation action endpoint verifies the current socket, guest session, room, round, phase and team. Edits compare the expected revision before writing. Accepted requests store a per-author retry receipt and workflow entry in the same SQLite checkpoint. Conflicts return the latest authorized record. Private changes are sent individually to authenticated teammates.
+- Evidence links resolve through the author's authorized server-side view. Inputs contain reference keys. The server stores the corresponding source and observed details so evidence can remain available after the live feed rotates. Being shown a shared reference grants no topology, console or command access.
+- Completed results expose finalized records and retained workflow entries only to the historical team. Workflow changes are separate from the journal used by detection and from the rules used by scoring. [Storage, retention and recovery](docs/PERSISTENCE.md#team-operations)
 
-### Security Event Feed
-- Simulated security events (alerts, logs)
-- Filtering capabilities by event type, severity, time
-- Integration with network map for location-based alerts
+## Virtual simulation
 
-## Major Design Decisions
-
-### 1. Technology Stack Selection
-**React + TypeScript**: 
-- Strong typing helps prevent runtime errors in complex game logic
-- Component-based architecture supports modular development of different game sections
-- Large ecosystem and community support
-
-**FastAPI**:
-- Excellent performance with async capabilities for handling concurrent users
-- Built-in API documentation generation (Swagger UI)
-- Easy integration with frontend via REST/GraphQL APIs
-
-### 2. Simulation Approach
-The simulation will be designed to be contained within fictional environments while maintaining realism:
-- All adversarial behavior will be simulated and isolated
-- No actual network attacks or real system access
-- Focus on educational value and gameplay experience over real-world attack validation
-
-### 3. Data Persistence
-**PostgreSQL**: 
-- Planned for storing game state, user scores, and configurations
-- Supports complex queries needed for scoring systems
-- Provides reliable data storage across sessions
-
-### 4. Real-time Updates
-WebSocket connections will enable:
-- Live event feed updates in the security console
-- Synchronized device states between players
-- Real-time feedback on actions taken by red/blue teams
-
-## System Architecture Diagram
-```
-┌─────────────┐    ┌──────────────┐    ┌──────────────┐
-│   Browser   │    │  Game Logic  │    │  Data Layer  │
-│ (React)     │───▶│ (FastAPI)    │───▶│ (PostgreSQL) │
-└─────────────┘    └──────────────┘    └──────────────┘
-       │         │        │              │
-       ▼         ▼        ▼              ▼
-┌─────────────┐ ┌──────────────┐  ┌──────────────┐
-│ Network Map │ │ Device Panel │  │ Event Feed   │
-│ (D3/SVG)    │ │              │  │              │
-└─────────────┘ └──────────────┘  └──────────────┘
-```
-
-## Implementation Strategy
-
-The implementation will follow a modular approach:
-1. Start with basic network map visualization
-2. Add device selection and status display 
-3. Implement security event simulation system
-4. Integrate authentication and user management
-5. Add scoring and competitive elements
-6. Enhance realism with more sophisticated simulations
-
-## Security Considerations
-
-- All simulations will be purely fictional and contained within the game environment
-- No actual network access or attack capabilities in the deployed application
-- Data isolation between different game sessions/users
-- Secure handling of user credentials and session tokens
+- The terminal resolves allowlisted commands against fictional accounts, files, installed packages, service units, and network state. Player input stays inside the interpreter.
+- The reachability evaluator selects the egress and validates the return path. Corporate Enterprise adds a stateful single router, secondary IPv4 addresses, interface-bound listeners, transit firewall checks, and DNS and directory dependencies. Service checks, SSH, package mirror access, journal forwarding, and uptime all use the virtual path model.
+- Package inventories track historical release-specific advisories and installation, activation, and verification separately. APT and DNF use their native version ordering. The Debian kernel inventory retains the running and next-boot build lifecycle. [Advisory catalog](docs/CVE_CATALOG.md)
+- Required service availability is integrated over Attack time. The server records objective, prevention, and remediation awards by round and outcome. Journal entries record collection at event time. Corporate Enterprise adds required-service transition alerts and a correlation warning for simultaneous losses.
+- Blue receives authorized device and monitoring data. Red receives its own successful observations and bounded exercise objectives. Live spectators receive the public projection. Archive reads require historical participation and preserve team-note visibility. [Scenario rules](docs/OPERATIONAL_SCENARIO.md)

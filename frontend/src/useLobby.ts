@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import type {
   HistoricalMatch, MatchConfig, MatchHistoryPage, RematchSettings, Role, RoomSnapshot,
-  SimulationAction, SimulationReply, SimulationRequest, SimulationSnapshot, TerminalResult,
+  SimulationAction, SimulationReply, SimulationRequest, SimulationSnapshot, TeamOperationReply, TerminalEntry,
 } from '../../shared/src/types';
 
 declare const process: {
@@ -19,6 +19,8 @@ type JoinDetails = { roomId: string; playerName?: string };
 interface ServerEvents {
   'private-access': (grant: PrivateGrant) => void;
   'session-created': (session: GuestSession) => void;
+  'identity-recovered': (session: GuestSession) => void;
+  'recovery-code': (result: { recovery: string }) => void;
   'room-created': (result: { roomId: string }) => void;
   'room-left': (result: { roomId: string }) => void;
   'room-snapshot': (snapshot: RoomSnapshot) => void;
@@ -33,10 +35,13 @@ interface ServerEvents {
 
 interface ClientEvents {
   'create-session': () => void;
+  'issue-recovery-code': (request: { credential: string }) => void;
   reconnectPlayer: (request: { credential: string }) => void;
   'create-room': (request: RoomRequest & { config: MatchConfig }) => void;
   'join-room': (request: RoomRequest & JoinDetails) => void;
   'leave-room': (request: RoomRequest) => void;
+  'release-inactive-seat': (request: RoomRequest & { targetId: string }) => void;
+  'recover-private-host': (request: RoomRequest) => void;
   'start-match': (request: RoomRequest) => void;
   'prepare-rematch': (request: RoomRequest & { matchId: string; settings: RematchSettings }) => void;
   'set-player-role': (request: PlayerRequest & { role: Role }) => void;
@@ -46,10 +51,8 @@ interface ClientEvents {
   'get-historical-match': (request: RoomRequest & { matchId: string }) => void;
 }
 
-export type TerminalEntry = { command: string; result: TerminalResult };
-
 type Pending =
-  | { kind: 'session' | 'restore' }
+  | { kind: 'session' | 'restore' | 'issue-recovery' | 'recover' }
   | ({ kind: 'create' } & JoinDetails)
   | { kind: 'join' | 'leave'; roomId: string }
   | { kind: 'update'; matches: (snapshot: RoomSnapshot) => boolean }
@@ -61,6 +64,8 @@ interface LobbyActions {
   createRoom: (roomId: string, name: string, config: MatchConfig) => void;
   joinRoom: (roomId: string, name: string) => void;
   leaveRoom: () => void;
+  releaseInactiveSeat: (targetId: string) => void;
+  recoverPrivateHost: () => void;
   startMatch: () => void;
   prepareRematch: (settings: RematchSettings) => void;
   listHistory: (roomId?: string, cursor?: string) => void;
@@ -70,6 +75,8 @@ interface LobbyActions {
   simulate: (action: SimulationAction) => void;
   reconnect: () => void;
   redeem: (invitation: string) => void;
+  issueRecoveryCode: () => void;
+  recover: (recovery: string) => void;
 }
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL ||
@@ -100,12 +107,14 @@ export function useLobby() {
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
   const [simulation, setSimulation] = useState<SimulationSnapshot | null>(null);
+  const [teamOperation, setTeamOperation] = useState<TeamOperationReply>();
   const [terminalHistory, setTerminalHistory] = useState<Record<string, TerminalEntry[]>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [inviteRequired, setInviteRequired] = useState(false);
   const [privateGrant, setPrivateGrant] = useState<PrivateGrant>();
+  const [recoveryCode, setRecoveryCode] = useState('');
   const [historyPage, setHistoryPage] = useState<MatchHistoryPage>();
   const [historicalMatch, setHistoricalMatch] = useState<HistoricalMatch>();
   const actions = useRef<LobbyActions | null>(null);
@@ -113,11 +122,14 @@ export function useLobby() {
   useEffect(() => {
     let session = readSession();
     let invitation = '';
+    let recoveryRequest: { recovery: string; nonce: string } | undefined;
     const socket: Socket<ServerEvents, ClientEvents> = io(backendUrl, {
       autoConnect: false,
-      auth: (callback) => callback(session ? { credential: session.credential } : invitation ? { invitation } : {}),
+      auth: (callback) => callback(recoveryRequest ??
+        (invitation ? { invitation } : session ? { credential: session.credential } : {})),
     });
     let activeRoom: RoomSnapshot | null = null;
+    let durableTerminals = false;
     let pending: Pending | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let online = false;
@@ -196,39 +208,61 @@ export function useLobby() {
       setHistoricalMatch(undefined);
     }
 
+    function restoreIdentity(identity: GuestSession) {
+      setPlayerId(identity.playerId);
+      setConnection('restoring');
+      begin({ kind: 'restore' });
+      socket.emit('reconnectPlayer', { credential: identity.credential });
+    }
+
     socket.on('private-access', setPrivateGrant);
     socket.on('connect', () => {
       invitation = '';
       setInviteRequired(false);
       setError('');
-      if (session) {
-        setPlayerId(session.playerId);
+      if (pending?.kind === 'restore') return;
+      if (recoveryRequest) {
         setConnection('restoring');
-        begin({ kind: 'restore' });
-        socket.emit('reconnectPlayer', { credential: session.credential });
+        begin({ kind: 'recover' });
+      } else if (session) {
+        restoreIdentity(session);
       } else {
         createSession();
       }
     });
 
     socket.on('connect_error', (failure) => {
-      invitation = '';
+      // Retry transient transport failures with the same pending invitation.
+      const code = (failure as Error & { data?: { code?: string } }).data?.code;
+      if (code === 'rate_limited' || code === 'internal_error') {
+        goOffline(failure.message);
+        return;
+      }
+      if (!socket.active) invitation = '';
+      if (failure?.message === 'Recovery code was rejected') {
+        recoveryRequest = undefined;
+        goOffline(failure.message);
+        return;
+      }
       if (failure?.message === 'An approved invitation is required') {
+        invitation = '';
         const hadSession = session !== null;
         session = null;
         storeSession(null);
         setPlayerId(null);
+        setRecoveryCode('');
         setPrivateGrant(undefined);
         clearHistory();
         showRoom(null);
         setInviteRequired(true);
         goOffline(hadSession
-          ? 'Your private session expired or was revoked. Enter an approved invitation to reconnect.'
+          ? 'Your private session expired or was revoked. Use a saved recovery code or an approved invitation.'
           : failure.message);
         return;
       }
       setConnection('offline');
       setError(failure?.message === 'Access denied for this origin' ? failure.message :
+        invitation && socket.active ? 'Server unavailable. Retrying your invitation…' :
         session && socket.active ? 'Server unavailable. Reconnecting with your existing session…' :
           'Could not connect to the Network Siege server.');
     });
@@ -245,7 +279,24 @@ export function useLobby() {
       session = result;
       storeSession(session);
       setPlayerId(result.playerId);
+      setRecoveryCode('');
       readyToUse();
+    });
+
+    socket.on('identity-recovered', (result) => {
+      if (!recoveryRequest) return;
+      recoveryRequest = undefined;
+      session = result;
+      storeSession(result);
+      setRecoveryCode('');
+      setNotice('Guest identity recovered. Generate a new code for next time.');
+      restoreIdentity(result);
+    });
+
+    socket.on('recovery-code', ({ recovery }) => {
+      if (pending?.kind !== 'issue-recovery') return;
+      setRecoveryCode(recovery);
+      finish();
     });
 
     socket.on('room-created', ({ roomId }) => {
@@ -275,17 +326,30 @@ export function useLobby() {
 
     socket.on('simulation-snapshot', (view) => {
       if (view.roomId !== activeRoom?.roomId || view.phase !== activeRoom.phase) return;
+      if (view.matchId && view.matchId !== activeRoom.matchId) return;
       if (activeRoom.players.find(({ id }) => id === session?.playerId)?.role !== view.role) return;
-      setSimulation(view);
+      durableTerminals = view.terminalSessions !== undefined;
+      setSimulation((current) => {
+        if (current?.matchId === view.matchId && current?.roomId === view.roomId && current?.phase === view.phase &&
+            current.teamOperations && view.teamOperations) {
+          const revisions = new Map(view.teamOperations.records.map(({ id, revision }) => [id, revision]));
+          if (current.teamOperations.records.some(({ id, revision }) => (revisions.get(id) ?? 0) < revision)) return current;
+        }
+        return view;
+      });
     });
 
-    socket.on('simulation-reply', ({ roomId, result, matchId }) => {
+    socket.on('simulation-reply', ({ roomId, result, matchId, teamOperation }) => {
       if (pending?.kind !== 'simulation' || pending.roomId !== roomId || pending.matchId !== matchId) return;
       if (matchId !== activeRoom?.matchId) {
         finish();
         return;
       }
-      if (pending.action.kind === 'terminal' && result) {
+      if (pending.action.kind === 'team-operation') {
+        if (teamOperation?.requestId !== pending.action.requestId) return;
+        setTeamOperation(teamOperation);
+      } else if (teamOperation) return;
+      if (pending.action.kind === 'terminal' && result && !durableTerminals) {
         const { deviceId, command } = pending.action;
         setTerminalHistory((history) => ({
           ...history,
@@ -325,7 +389,8 @@ export function useLobby() {
         setPlayerId(null);
         clearHistory();
         showRoom(null);
-        setNotice('Your guest session expired or was rejected. A new guest identity will be created.');
+        setRecoveryCode('');
+        setNotice('Your guest session expired or was rejected. Use Guest recovery to restore your previous identity.');
         // MatchManager clears the previous player's socket membership on disconnect.
         socket.disconnect();
         reconnect();
@@ -357,6 +422,20 @@ export function useLobby() {
         if (!request) return;
         begin({ kind: 'leave', roomId: request.roomId });
         socket.emit('leave-room', { roomId: request.roomId, credential: request.credential });
+      },
+      releaseInactiveSeat(targetId) {
+        const request = roomRequest();
+        if (!request) return;
+        const { roomId, credential, matchId } = request;
+        begin({ kind: 'update', matches: (room) => room.players.every((member) => member.id !== targetId) });
+        socket.emit('release-inactive-seat', { roomId, credential, matchId, targetId });
+      },
+      recoverPrivateHost() {
+        const request = roomRequest();
+        if (!request) return;
+        const { roomId, credential, matchId, playerId } = request;
+        begin({ kind: 'update', matches: (room) => room.ownerPlayerId === playerId });
+        socket.emit('recover-private-host', { roomId, credential, matchId });
       },
       startMatch() {
         const request = roomRequest();
@@ -408,7 +487,24 @@ export function useLobby() {
       reconnect,
       redeem(value) {
         if (!/^[0-9a-f]{64}$/.test(value)) return;
+        recoveryRequest = undefined;
         invitation = value;
+        reconnect();
+      },
+      issueRecoveryCode() {
+        if (!session || !canAct()) return;
+        begin({ kind: 'issue-recovery' });
+        socket.emit('issue-recovery-code', { credential: session.credential });
+      },
+      recover(recovery) {
+        if (!/^[0-9a-f]{64}$/.test(recovery) || pending) return;
+        invitation = '';
+        const bytes = window.crypto.getRandomValues(new Uint8Array(32));
+        const nonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+        if (recoveryRequest?.recovery !== recovery) recoveryRequest = { recovery, nonce };
+        clearHistory();
+        showRoom(null);
+        socket.disconnect();
         reconnect();
       },
     };
@@ -424,10 +520,12 @@ export function useLobby() {
 
   return {
     connection, playerId, snapshot, simulation, terminalHistory, busy, error, notice, inviteRequired, privateGrant,
-    historyPage, historicalMatch,
+    historyPage, historicalMatch, recoveryCode, teamOperation,
     createRoom: (...args: Parameters<LobbyActions['createRoom']>) => actions.current?.createRoom(...args),
     joinRoom: (...args: Parameters<LobbyActions['joinRoom']>) => actions.current?.joinRoom(...args),
     leaveRoom: () => actions.current?.leaveRoom(),
+    releaseInactiveSeat: (targetId: string) => actions.current?.releaseInactiveSeat(targetId),
+    recoverPrivateHost: () => actions.current?.recoverPrivateHost(),
     startMatch: () => actions.current?.startMatch(),
     prepareRematch: (settings: RematchSettings) => actions.current?.prepareRematch(settings),
     listHistory: (roomId?: string, cursor?: string) => actions.current?.listHistory(roomId, cursor),
@@ -437,5 +535,7 @@ export function useLobby() {
     simulate: (action: SimulationAction) => actions.current?.simulate(action),
     reconnect: () => actions.current?.reconnect(),
     redeem: (value: string) => actions.current?.redeem(value),
+    issueRecoveryCode: () => actions.current?.issueRecoveryCode(),
+    recover: (value: string) => actions.current?.recover(value),
   };
 }

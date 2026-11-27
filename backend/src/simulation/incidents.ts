@@ -1,5 +1,6 @@
 import type { IncidentId, ObjectiveView } from '../../../shared';
-import { external, portal, VirtualNetwork } from './network';
+import { external, internalApp, portal, VirtualNetwork, workstation } from './network';
+import { shopApp, shopMail, shopServices } from './commerce';
 
 interface IncidentDefinition {
   id: IncidentId;
@@ -43,6 +44,60 @@ export const incidentCatalog: readonly IncidentDefinition[] = [
     },
     recovered: (net) => net.portalProfile === 'approved'
   }
+];
+
+export const enterpriseIncidents: readonly IncidentDefinition[] = [
+  {
+    id: 'web-disruption', title: 'Intranet continuity exercise',
+    description: 'Observe the employee intranet, then request the fictional continuity exercise. The objective holds while the intranet unit stays stopped.',
+    deviceId: 'internal-01', unit: 'intranet', observation: 'Continuity exercise stopped the intranet unit',
+    canApply: (net) => net.available(workstation, internalApp),
+    apply: (net) => { net.service(internalApp).startedAt = null; },
+    recovered: (net) => net.requiredAvailable('employee-01', internalApp),
+  },
+  {
+    id: 'account-activity', title: 'Directory account review',
+    description: 'Observe the portal and request a synthetic directory session for Blue to review.',
+    deviceId: 'directory-01', unit: 'directory', observation: 'Exercise session flagged for directory account review',
+    canApply: (net) => net.available(workstation, portal) && !net.unexpectedActivity,
+    apply: (net) => { net.unexpectedActivity = true; },
+    recovered: (net) => !net.unexpectedActivity,
+  },
+  {
+    id: 'config-drift', title: 'Portal change control exercise',
+    description: 'Observe the portal and request its fictional maintenance profile while the exercise channel is open.',
+    deviceId: 'web-01', unit: 'nginx', observation: 'Exercise changed the portal to its maintenance profile',
+    canApply: (net) => net.available(workstation, portal) && net.portalAccess === 'standard',
+    apply: (net, now) => { net.portalProfile = 'maintenance'; net.writePortalConfig(now); },
+    recovered: (net) => net.requiredAvailable('employee-01', portal),
+  },
+];
+
+export const commerceIncidents: readonly IncidentDefinition[] = [
+  {
+    id: 'web-disruption', title: 'Checkout continuity drill',
+    description: 'Verify the storefront responds, then request a checkout drill. The synthetic checkout unit pauses while the catalog stays open.',
+    deviceId: 'web-01', unit: 'checkout', observation: 'Continuity drill paused checkout intake',
+    canApply: (network) => network.commerce!.acceptingOrders(network),
+    apply: (network) => { network.service(shopServices.checkout).startedAt = null; },
+    recovered: (network) => network.commerce!.acceptingOrders(network),
+  },
+  {
+    id: 'account-activity', title: 'Notification continuity drill',
+    description: 'Verify the storefront responds, then request a notification drill. Synthetic orders can still commit while delivery is paused.',
+    deviceId: shopMail, unit: 'order-notify', observation: 'Continuity drill paused order notification delivery',
+    canApply: (network) => network.available(shopApp, shopServices.notifications),
+    apply: (network) => { network.service(shopServices.notifications).startedAt = null; },
+    recovered: (network) => network.available(shopApp, shopServices.notifications),
+  },
+  {
+    id: 'config-drift', title: 'Storefront maintenance drill',
+    description: 'Verify the storefront responds, then request a scheduled maintenance drill. The fictional storefront enters its maintenance profile.',
+    deviceId: 'web-01', unit: 'nginx', observation: 'Continuity drill activated the storefront maintenance profile',
+    canApply: (network) => network.requiredAvailable(external, portal),
+    apply: (network, now) => { network.portalProfile = 'maintenance'; network.writePortalConfig(now); },
+    recovered: (network) => network.requiredAvailable(external, portal),
+  },
 ];
 
 export interface IncidentState {

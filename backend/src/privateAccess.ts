@@ -4,6 +4,8 @@ import { dirname } from 'node:path';
 import { Server, Socket } from 'socket.io';
 import { z } from 'zod';
 import { SessionManager } from './sessionManager';
+import { recoverHandshake } from './recovery';
+import { address, handshakeError, logRequestFailure, RequestError, RequestLimits, respondToError } from './requestSecurity';
 import { inviteHash as token, Persistence, privateRoomId, StoredGrant } from './persistence';
 
 const invitations = z.array(z.object({
@@ -44,37 +46,68 @@ export class PrivateAccess {
     }
   }
 
-  install(io: Server) {
+  install(io: Server, limits: RequestLimits) {
     io.use((socket, next) => {
       const origin = socket.handshake.headers.origin;
       if (origin && origin !== this.origin) return next(new Error('Access denied for this origin'));
       const auth = socket.handshake.auth;
-      const credential = token.safeParse(auth.credential);
-      const session = credential.success ? this.sessions.validateSession(credential.data) : null;
-      const granted = session && credential.success && this.grants.get(session.playerId)
-        ? { credential: credential.data, playerId: session.playerId } : undefined;
-      const redeemed = granted ?? this.redeem(auth.invitation);
-      delete auth.invitation;
-      delete auth.credential;
-      if (!redeemed) return next(new Error('An approved invitation is required'));
-      socket.data.privateCredential = redeemed;
-      socket.data.issueCredential = !granted;
+      try {
+        const credential = token.safeParse(auth.credential);
+        const session = credential.success ? this.sessions.validateSession(credential.data) : null;
+        const granted = session && credential.success && this.grants.has(session.playerId)
+          ? { credential: credential.data, playerId: session.playerId } : undefined;
+        const recovering = auth.recovery !== undefined;
+        let recovered: Credential | undefined;
+        let redeemed = granted;
+        if (recovering) {
+          limits.take('recovery', address(socket));
+          recovered = recoverHandshake(this.sessions, auth);
+          if (!recovered) throw new RequestError('Recovery code was rejected');
+          redeemed = recovered;
+        } else if (!granted && auth.invitation !== undefined) {
+          limits.take('invitation', address(socket));
+          redeemed = this.redeem(auth.invitation);
+        }
+        if (!redeemed) {
+          limits.take('auth', address(socket));
+          throw new RequestError('An approved invitation is required');
+        }
+        socket.data.privateCredential = redeemed;
+        socket.data.issueCredential = !granted && !recovered;
+        socket.data.recoveredIdentity = recovered;
 
-      socket.use(([event, payload], accept) => {
-        if (!this.sessions.validateSession(redeemed.credential)) {
-          socket.emit('error', { message: 'Invalid or expired session' });
-          socket.disconnect(true);
-          return;
-        }
-        if (event === 'create-session') return accept();
-        const grant = this.grants.get(redeemed.playerId);
-        if (!grant || payload?.credential !== redeemed.credential ||
-            (event !== 'reconnectPlayer' && payload?.roomId !== grant.roomId)) {
-          socket.emit('error', { message: 'Access denied for this room or session' });
-          return;
-        }
-        return accept();
-      });
+        const identity = redeemed;
+        socket.use(([event, payload], accept) => {
+          try {
+            if (!this.sessions.validateSession(identity.credential)) {
+              try {
+                limits.take('auth', address(socket));
+                throw new RequestError('Invalid or expired session');
+              } catch (error) { respondToError(socket, 'private-authorization', error); }
+              socket.disconnect(true);
+              return;
+            }
+            if (event !== 'create-session') {
+              const grant = this.grants.get(identity.playerId);
+              if (!grant || payload?.credential !== identity.credential) {
+                limits.take('auth', address(socket));
+                throw new RequestError('Access denied for this room or session');
+              }
+              if (event !== 'reconnectPlayer' && event !== 'issue-recovery-code' && payload?.roomId !== grant.roomId) {
+                throw new RequestError('Access denied for this room or session');
+              }
+            }
+          } catch (error) { respondToError(socket, 'private-authorization', error); return; }
+          accept();
+        });
+      } catch (error) {
+        return next(handshakeError('private-admission', error));
+      } finally {
+        delete auth.invitation;
+        delete auth.credential;
+        delete auth.recovery;
+        delete auth.nonce;
+      }
       return next();
     });
   }
@@ -99,6 +132,7 @@ export class PrivateAccess {
       if (!this.revoked(grant.hash)) return true;
     } catch {
       // Deny access while the revocation directory cannot be read.
+      logRequestFailure('invitation-revocation-check');
       return false;
     }
     this.sessions.revokePlayer(playerId);
@@ -130,7 +164,10 @@ export class PrivateAccess {
         try { fsyncSync(directory); } finally { closeSync(directory); }
       }
       if (this.revoked(hash)) return undefined;
-    } catch { return undefined; }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return undefined;
+      throw error;
+    }
     const now = Date.now();
     const grant = { roomId: invite.roomId, host: invite.host, hash, inviteExpiresAt: Date.parse(invite.expiresAt) };
     if (grant.inviteExpiresAt <= now) return undefined;
