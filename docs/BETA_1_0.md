@@ -1,6 +1,136 @@
 # Network Siege Beta 1.0 release candidate
 
-**Release decision — HOLD as of 26 November 2026.** Trusted LAN and private HTTPS verification on two physical devices, the private restore operator drill, human playtesting, and keyboard, clipboard, and touchscreen checks remain mandatory. [Operator and playtest guide](BETA_RC2_VALIDATION.md) · [RC3 security and release packaging](BETA_RC3_SECURITY.md)
+**Release decision — HOLD as of 1 December 2026.** Competition v10 is intended for supervised playtesting. Human balance, physical accessibility, trusted LAN, private HTTPS and the operator restore drill remain open. [Operator and playtest guide](BETA_RC2_VALIDATION.md) · [Release packaging](BETA_RC3_SECURITY.md#build-and-inspect-the-runtime-package)
+
+## Alpha 0.14B readiness assessment
+
+Competition v10 separates Red's verified objectives, Blue's admission prevention and active-session containment, and business availability during Attack. An authorized restricted inspection survives subsequent service outages. A Blue win requires healthy essential services and verified security conditions. If neither team qualifies, the result is contested. The debrief explains the result and retains timestamps for objectives, defenses and operational recovery. [Adjudication and essential services](OPERATIONAL_SCENARIO.md#competition-v10)
+
+Human comparisons should test the strict availability requirement, whether the immediate inspection rewards enough independent investigation, and how often Advanced teams can complete the full objective sequence. Run the nine-combination matrix and fixed-seed incentive comparisons before assessing balance. [Human playtest protocol](BETA_RC2_VALIDATION.md#human-playtesting)
+
+## Alpha 0.14 readiness assessment
+
+Alpha 0.14 identified a conflict between Blue winning and Blue keeping services available under v9. The release package and virtual nano received targeted fixes.
+
+### Architecture and integration review
+
+| Area | Current behavior and limits |
+| --- | --- |
+| Match lifecycle and scenario selection | The server sets the roster, phase, seed and deadlines. Three standard scenarios share the loop, with separate fixtures and behavior markers. Kernel Maintenance and historical markers remain supported. Rematches receive a fresh round ID and simulation under the same room. |
+| Access, identity and permissions | Admission combines learned fictional service and route evidence with reachability, effective account policy and trust. The optional handover uses readable evidence, scoped identity and current target policy. Virtual account, group, resource and shell boundaries still apply after login. |
+| Routing, services and administration | Routes, return paths, interfaces and firewall decisions affect connection attempts, service health, journal forwarding and required-service uptime. DNS, directory, inventory and database dependencies feed their scenario's business behavior. Package maintenance and Kernel Maintenance remain separately scoped exercises and can succeed independently of Red progression. |
+| Investigation and collaboration | Capture, journals, alerts and authorized Team Operations reference shared simulated events. Red observation and team records stay scoped. A failed sensor or forwarder can remove central visibility while local records remain. Team Operations records work and decisions without affecting the winner. |
+| Terminal and editor | A bounded registry drives terminal dispatch, command help and suggestions. Nano uses the virtual filesystem, current session authorization and revision validation. Browser drafts and server handles have distinct lifetimes. |
+| Clock, outcomes and recovery | Absolute server deadlines drive phases, objective windows, account sessions, and background transactions. SQLite validates restored snapshots and retains ruleset markers. Archives preserve finalized results, roster-based scope, and bounded event playback. Replay represents retained events, score and availability samples. |
+
+### Red and Blue capability and counterplay
+
+Red can discover virtual endpoints and service information, establish a restricted session, investigate allowed resources and traffic, and switch after Blue closes a route. The two direct publication routes and optional identity handover change which account and resource permissions matter. Regression and browser checks cover admission, resource denial, containment and an alternate route. The same first steps and local status check can satisfy two objectives on easier difficulties. Whether players discover more than one useful approach independently remains a human question.
+
+Blue can audit accounts, inspect evidence, tune forwarding or routing, lock accounts, manage trust, terminate sessions, restore services, and verify availability. Tests exercise these countermeasures against live simulated state. Closing an account or transport can interrupt active access. Revoking a managed credential gates new admissions, while explicit disconnect handles an existing session. Restricting a review file can interrupt the review and leave the session available. Checkout authorization changes affect business outcomes directly. Healthy proactive hardening can exhaust all objectives without waiting for a Red attempt. Detection and collaboration help Blue make decisions, with no direct v9 victory effect.
+
+### Competition v9 balance
+
+**High gameplay impact.** An automated Portal comparison used the same restricted admission and local observation in both rounds. Healthy services yielded 100% required-service uptime and a Red win with Session Continuity and Workflow Verification, with Restricted Review still available. Interrupting the required workflow left Session Continuity complete, blocked Workflow Verification, reduced required-service uptime, and yielded a Blue win. A successful round result can therefore conflict with Blue's operational responsibility.
+
+Alpha 0.14B reproduced the same verdict change by interrupting the Corporate Enterprise intranet and E-commerce inventory. In each comparison a restricted session remained valid. The v9 workflow combined an authorized local observation with a 20-second business health predicate. The winner check gave Blue the win whenever Red fell below its target, even when the outage interrupted that predicate. Directory failures, application failures, legitimate-traffic denials and missing service-account permissions can affect business checks through the same dependency model. The v10 regressions separately verify directory, firewall and authorization interruptions and their recorded recovery.
+
+**Medium gameplay impact.** The two newer objectives each require 20 seconds of qualifying state. The windows can run together. After admission and the required observation, both can complete through elapsed time alone. Completion earns credit once and remains permanent. Containment before completion can interrupt a window. Later response can still close access and restore service, while completed objectives remain credited. The review deadline test also verifies that a pending objective may expire with partial progress.
+
+**Medium gameplay impact.** For E-commerce, the workflow checks the most recent scheduled customer result and current required-service reachability. The successful transaction can predate the response window. A seed that requires notification delivery also introduces a legitimate dependency outside Red's current console. Capture the timing and service history when assessing this variant. The paired point categories and binary objective-based verdict in the debrief may also confuse players. Ask each team to explain its expected winner before revealing the result.
+
+**Design questions for human playtesting.** Advanced needs all three objectives, gets less guidance and has denser activity. Its third-objective requirement and seed-dependent workflow health may do more to slow players than richer decisions do. Measure route choice, failed attempts and time left at the deadline. The test establishes a possible incentive, while prevalence, preferred counterplay, and a fair replacement rule remain open.
+
+**Compatibility.** Saved Competition v8 and v9 rounds and archives keep their original semantics. The v10 rules deliberately change workflow verification and adjudication for new standard rounds. [Scenario rules](OPERATIONAL_SCENARIO.md#competition-v10)
+
+| Outcome | Evidence to compare during playtesting |
+| --- | --- |
+| Offensive success | Restricted admission, authorized resource evidence and completed objectives. |
+| Defensive prevention | Admission denied on hardened paths while required services remain available. |
+| Detection | First eligible sensor or journal evidence and first Blue recognition. |
+| Containment | Session closure or loss of the relevant capability and the result of a repeat check. |
+| Recovery | Time to restore the service and confirm that the business operation succeeds. |
+| Business uptime | Availability history from required service checks during Attack. |
+| Business integrity | Scenario-specific evidence such as consistent order, stock and notification state. |
+| Match victory | The recorded v9 threshold and completed-objective count at the original deadline. |
+
+### Scenario and difficulty calibration
+
+| Scenario | Demonstrated distinction | Human question |
+| --- | --- | --- |
+| Small Business Portal | The portal, Linux permissions, SSH, DNS and authentication form a compact workflow. Blue can preserve portal availability while denying both seeded entries. | Can a new team follow the brief without being handed an exact sequence? Does the concentrated topology leave enough viable alternatives? |
+| Corporate Enterprise | Directory health, employee services, separate virtual hosts, supplementary groups, SSH certificate trust and segmentation affect the available choices. Starting forwarding and proxy configuration vary by difficulty. | Can Blue distinguish directory, route and trust failures from the evidence under time pressure? |
+| E-commerce Infrastructure | Checkout depends on routed storefront, service identity, database and inventory. Orders and notifications can succeed or fail separately. One workflow variant also requires notification delivery. | Can teams maintain checkout and distinguish an interrupted order from a notification delay? How often do seed and customer traffic timing dominate the window? |
+
+Beginner offers more explicit references and guidance, with background activity scheduled every 30 seconds. Intermediate keeps the checklist with fewer specific references and 20-second background activity. Advanced hides the checklist, runs 12-second background activity, and raises the victory threshold. Starting audit and forwarding coverage can vary by difficulty and seed. The Portal collector has a second interface on Beginner and Intermediate and a single interface on Advanced. Automated coverage exercises the command surface and identity counterplay across the nine combinations. `help`, `help ALL`, `help COMMAND`, `help next` and `man COMMAND` remain available. On Advanced, `help next` explains the guidance setting and directs players to the command reference. Help eligibility also reflects the current console, OS fixture and virtual privilege.
+
+### Terminal, nano and accessibility
+
+The frontend tests cover command history, terminal contexts, workspace recovery, and debrief interactions. Tab completion suggests names from the shared registry and a short fixed path list. The server applies the current console's permission and capability checks when executing a suggestion. `help ALL` provides a console-specific inventory. Output exposes errors with text and exit codes. The Chrome smoke checks representative focus and keyboard interactions, viewport fit in Network and Monitoring, and the editor, terminal, Team Operations, debrief and replay flows. Physical clipboard, end-to-end keyboard and assistive technology testing, and real touch input remain open.
+
+Nano previously accepted typing while Save was disabled after losing console availability. The textarea now becomes read-only, retains pending text and explains the state. A regression test failed before the change and passed afterward. Existing domain and real-client checks cover authorized saves, stale revisions, restart handling and SSH reload. A file can be saved before an effective service configuration changes. SSH and forwarding require their modeled apply step, while the checkout setting is evaluated by the current workflow. Browser draft recovery is scoped to the same browser tab and eligible Blue base console. [Terminal reference](guides/03_VIRTUAL_LINUX_AND_CLI.md#alpha-014-nano-availability)
+
+### Network evidence and application security
+
+DNS evidence reflects the virtual resolver, including negative results. HTTP observations use modeled listeners and response metadata. The commerce scheduler records commits and notification outcomes separately, and failed checkout tests verify suppression of downstream operations. SSH results and checkout events use matching references where the relevant sensor and forwarding path collect them. Capture checks current console, interface, and identity permissions. The Red workstation and review account have different observation scopes. Fewer background samples on Beginner reduce volume. Human interpretation of the evidence under load remains open. HTTPS listeners and TLS negotiation are deferred.
+
+Source review followed the Express and Socket.IO boundary through schema validation, authenticated socket identity, membership, current match, role, budgets, simulation scope, private replies and projections. It also reviewed editor and capture authorization, Team Operations evidence, invitation and recovery handling, archive access, restoration, and sanitized errors. The interpreter operates on bounded fictional state. The loopback tests exercise cross-room, cross-team, stale round and session rejection, private archive scope, credential rotation, and marker-preserving restore. Target proxy behavior and its address-based request budgets require measurement in the private deployment. [Security controls](BETA_RC3_SECURITY.md) · [Persistence and private access](PERSISTENCE.md)
+
+### Automated verification
+
+- `npm.cmd --prefix backend test -- --runInBand --ci` passed 382 tests across 28 suites. The real Socket.IO runs covered all three scenarios, isolation, authorized projections, restart, rematch, v8 and v9 compatibility, immutable archives, SSH trust, identity, filesystem and nano, packet capture, and Monitoring correlation.
+- `npm.cmd --prefix frontend test -- --watchAll=false --runInBand` with `CI=true` passed 24 tests across two suites. The nano availability regression first failed on the missing read-only state.
+- `npm.cmd --prefix backend run build` passed, including its shared build. `npm.cmd --prefix frontend run build` passed with `GENERATE_SOURCEMAP=false` for packaging. No-emit `tsc` checks passed for shared, backend and frontend. `git diff --check` and `node --check backend/scripts/release-package.cjs` passed.
+- Initial sandboxed backend and load attempts produced denied or timed-out loopback connections, and Chrome timed out opening a debugging context. The corresponding runs with local access succeeded. The harnesses used disposable SQLite databases.
+
+### Production browser verification
+
+`node backend/scripts/beta-browser-smoke.cjs 'C:/Program Files/Google/Chrome/Application/chrome.exe'` passed with isolated Red and Blue Chrome contexts for Small Business Portal Beginner, Corporate Enterprise Intermediate and E-commerce Infrastructure Advanced. All three runs checked 390, 820, 1280 and 1920 px. The script exercised lobby, terminal entry and history, help, nano draft recovery, role-scoped capture, Monitoring correlation, containment, alternate approach, Team Operations, debrief, replay and rematch. The nine-combination domain matrix has broader difficulty coverage than this browser run.
+
+### Release package verification
+
+**High release impact.** The 56-file archive passed its inventory and digest verification, but the extracted server failed to load. The explicit allowlist omitted `identityReview`, `objectives`, `portalAccess`, `terminalHelp` and `traffic`. The corrected 61-file archive passed create and verify. The extracted server answered JSON health and HTML, served its browser entrypoints, and admitted two real Socket.IO guests to the same loopback room using already installed dependencies and disposable SQLite. Fresh dependency installation on the target host remains part of deployment acceptance. [Packaging procedure](BETA_RC3_SECURITY.md#build-and-inspect-the-runtime-package)
+
+### Extended local load
+
+`node backend/scripts/team-operations-load.cjs --matches=4 --perTeam=2 --seconds=150 --interval=850 --rematches=1` ran four E-commerce rooms with 16 WebSocket clients for 241.26 seconds, including 151.22 seconds of primary workload. It recorded 3,544 terminal commands, 3,104 Team Operations mutations, 176 captures, 56 nano saves, eight verified maintenance checks, eight network recoveries and eight archives. It completed with zero rejections, conflicts, connection failures, timeouts or observed unhandled failures. The backend reached its listening state after restart in 428.16 ms, and all 16 clients reattached in 78.04 ms.
+
+| Measure | Alpha 0.13B three rooms p50 / p95 | Alpha 0.14 three rooms p50 / p95 | Alpha 0.14 four rooms p50 / p95 |
+| --- | ---: | ---: | ---: |
+| Terminal round trip | 64.98 / 125.02 ms | 67.96 / 124.51 ms | 88.99 / 173.67 ms |
+| Monitoring projection | 93.48 / 125.07 ms | 91.09 / 126.57 ms | 136.63 / 184.74 ms |
+| SQLite room checkpoint | 6.38 / 9.45 ms | 6.19 / 9.10 ms | 6.67 / 9.70 ms |
+
+In the four-room run, peak backend RSS was 213.16 MiB and SQLite grew from 1,454,080 bytes at the first sample to 2,564,096 bytes after archiving. Terminal and Monitoring p95 rose by 38.9% and 47.7% against the prior three-room run, while checkpoint p95 rose by 2.6%. Other local validation overlapped the wider run.
+
+An isolated rerun with `--matches=3 --perTeam=2 --seconds=135 --interval=850 --rematches=1` matched the Alpha 0.13B workload. It ran 241.11 seconds, including 135.64 seconds of primary workload, and recorded 2,442 commands, 132 captures, 42 saves and six archives. All 12 clients reconnected in 60.16 ms after the backend listened in 415.41 ms. There were zero rejections, conflicts, connection failures or timeouts. The database grew from 1,175,552 to 2,043,904 bytes, matching the earlier sampled sizes. Peak RSS was 191.65 MiB versus 185.77 MiB in Alpha 0.13B. The isolated rerun did not reproduce the large p95 increase at the original workload. Recurring tests on the target host are needed to characterize capacity and distinguish increased concurrency from host contention.
+
+### Release gates
+
+| Beta 1.0 check | Status | Evidence or remaining procedure |
+| --- | --- | --- |
+| Core gameplay functionality | PASS | Local scenario and round tests plus production browser smoke. |
+| Red Team progression | PASS | Tested fictional discovery, restricted admission, alternate route, and permission denial. Skilled-player route diversity remains open. |
+| Blue Team administration | PASS | Tested account and trust controls, service state, containment and recovery. |
+| Scenario variety | PASS | Three distinct modeled business workflows exercised. |
+| Difficulty balance | NOT TESTED | The nine-cell human matrix measures pacing and objectives. |
+| Objective and victory fairness | FAIL | Portal comparison confirms a Blue victory incentive for downtime. |
+| Terminal usability | PASS | Automated history, command help, context switching and representative keyboard checks. Physical clipboard and keyboard review remain open. |
+| Virtual nano | PASS | Regression, revision authorization, draft and production browser coverage. Physical touch remains open. |
+| Networking consistency | PASS | Local routed reachability, supported protocol metadata and checkout evidence checks. |
+| Monitoring usefulness | NOT TESTED | Automated collection and filtering pass. Human evidence interpretation remains open. |
+| Persistence | PASS | Local SQLite recovery, session, archive and historical rules checks. |
+| Application security | PASS | Reviewed local authorization and projection checks. Deployment behavior has a separate gate. |
+| Local reliability | PASS | Four rooms, 16 reconnects, eight archives and zero unexpected failures under measured local load. |
+| Human multiplayer testing | NOT TESTED | Follow the playtest guide and record independent Red and Blue observations. |
+| Private deployment verification | NOT TESTED | Run trusted LAN and private HTTPS on two physical devices with an approved operator. |
+| Backup and recovery verification | NOT TESTED | Execute the operator restore drill with current markers and a disposable deployment. |
+| Accessibility | NOT TESTED | Chrome responsive checks passed. Run interactive keyboard, visible-focus, clipboard, touch and assistive technology checks. |
+| Release packaging | PASS | Allowlist corrected and extracted runtime, assets and two-client join exercised on loopback. |
+
+The operator procedures are in the [physical deployment checklist](BETA_RC2_VALIDATION.md#two-device-match-checklist), [accessibility checklist](BETA_RC2_VALIDATION.md#keyboard-clipboard-and-touchscreen-checklist), [human playtest protocol](BETA_RC2_VALIDATION.md#human-playtesting), and [private restore drill](PERSISTENCE.md#private-restore-acceptance-drill).
+
+## Earlier release candidate evidence
 
 ## Release notes
 
@@ -12,9 +142,9 @@ The release candidate treats the kernel maintenance profile, E-commerce detectio
 
 ## Install, host, and play
 
-1. Install Node.js 26 and use the checked-in package locks to set up the shared, backend, and frontend packages. Build the backend and frontend, then start the backend and visit `http://127.0.0.1:3001` in a browser. For authorized remote guests, use the invite-only HTTPS procedure and a dedicated playtest database. [Installation and launch](../README.md#getting-started) · [Private hosting and invitations](../README.md#invite-only-private-testing-over-tailscale-serve)
-2. The host creates a room, selects a scenario, difficulty, preparation time, and match duration. Guests redeem individual private invitations and join the assigned room. Players select Red or Blue, mark themselves ready, and wait for the host to start. Spectators can observe with restricted visibility. Generate a guest recovery code while the session is valid and store it privately. [Guest recovery and lobby seats](../README.md#guest-recovery-lobby-seats-and-archives)
-3. Use Overview for the brief and Network to inspect authorized devices. Run `help` in an available terminal and use `pwd` to confirm its location. Blue uses Services and Monitoring to verify service health and investigate evidence. Save team assignments and evidence in Team Operations. Check Scoring for the match record and Match History for authorized debriefs after play. [Workspace and team operations](../README.md#alpha-08--team-operations) · [Archives and rematches](../README.md#alpha-04c--match-history-and-rematches)
+1. Install Node.js 26 and use the checked-in package locks to set up the shared, backend, and frontend packages. Build the backend and frontend, then start the backend and visit `http://127.0.0.1:3001` in a browser. For authorized remote guests, use the invite-only HTTPS procedure and a dedicated playtest database. [Installation and launch](../README.md#getting-started) · [Private hosting and invitations](PRIVATE_DEPLOYMENT.md#invite-only-private-testing-over-tailscale-serve)
+2. The host creates a room, selects a scenario, difficulty, preparation time, and match duration. Guests redeem individual private invitations and join the assigned room. Players select Red or Blue, mark themselves ready, and wait for the host to start. Spectators can observe with restricted visibility. Generate a guest recovery code while the session is valid and store it privately. [Guest recovery and lobby seats](PERSISTENCE.md#guest-and-host-recovery)
+3. Use Overview for the brief and Network to inspect authorized devices. Run `help` in an available terminal and use `pwd` to confirm its location. Blue uses Services and Monitoring to verify service health and investigate evidence. Save team assignments and evidence in Team Operations. Check Scoring for the match record and Match History for authorized debriefs after play. [Workspace and team operations](../ARCHITECTURE.md#team-operations) · [Archives and rematches](PERSISTENCE.md#historical-results-and-access)
 4. If a connection drops, return in the same browser tab and let the client reconnect. Use the guest recovery form in a fresh tab if the normal credential is unavailable. Contact the host for a replacement invite if the original was consumed without delivery or was revoked. For startup failures, check the bound address, port, mode, database path, and private HTTPS origin. Keep database files and invitation markers private. [Backup, restore, and startup diagnostics](PERSISTENCE.md#back-up-and-restore)
 
 ## Acceptance matrix

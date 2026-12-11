@@ -63,10 +63,11 @@ async function run() {
   const temporary = mkdtempSync(path.join(tmpdir(), 'siege-team-load-'));
   const database = path.join(temporary, 'load.sqlite');
   const sockets = new Set();
-  const samples = { terminal: [], mutation: [], teammateDelivery: [], checkpoints: [], roomInfoRpc: [] };
+  const samples = { terminal: [], mutation: [], teammateDelivery: [], checkpoints: [], roomInfoRpc: [], monitoring: [] };
   const resources = [];
   const stats = { commands: 0, mutations: 0, conflicts: 0, rejected: 0, timeouts: 0, alerts: 0,
-    connectionFailures: 0, reconnectAttempts: 0, reconnectSuccesses: 0, maintenanceVerified: 0, networkRecoveries: 0, archives: 0 };
+    connectionFailures: 0, reconnectAttempts: 0, reconnectSuccesses: 0, maintenanceVerified: 0, networkRecoveries: 0,
+    captures: 0, nanoSaves: 0, archives: 0 };
   const entry = path.resolve(__dirname, '../dist/index.js');
   const id = () => randomBytes(16).toString('hex');
   let backend;
@@ -204,14 +205,15 @@ async function run() {
     return room;
   }
 
-  async function command(room, player, deviceId, command) {
+  async function command(room, player, deviceId, command, editorSave) {
     const started = performance.now();
     stats.commands++;
     const answer = await rpc(player, 'simulation-action', {
-      ...request(player, room), action: { kind: 'terminal', deviceId, command },
+      ...request(player, room), action: { kind: 'terminal', deviceId, command, ...(editorSave && { editorSave }) },
     }, 'simulation-reply', (reply) => !!reply.result);
     assert.equal(answer.result.exitCode, 0, answer.result.output);
     samples.terminal.push(performance.now() - started);
+    return answer.result;
   }
 
   async function update(room, player, teammate, fields, record) {
@@ -288,9 +290,27 @@ async function run() {
             await command(room, player, player.side === 'red' ? 'red-01' : 'admin-01', player.side === 'red' ? 'pwd' : 'shopctl status');
             player.record = await update(room, player, teammate, { ...fields, description: 'Checked virtual state ' + iteration }, player.record);
             if (iteration % 20 === 0) {
+              const device = player.side === 'red' ? 'red-01' : 'web-01';
+              if (player.side === 'red') await command(room, player, device, 'dig store.siege.test');
+              await command(room, player, device, (player.side === 'blue' ? 'sudo ' : '') + 'tcpdump -i eth0 -c 3');
+              stats.captures++;
               const started = performance.now();
+              // The server emits the requested projection immediately after room-info.
+              const monitoring = player.side === 'blue' && waitFor(player.socket, 'simulation-snapshot',
+                (view) => view.matchId === room.matchId && Array.isArray(view.monitoredTraffic),
+                { reportTimeout: true });
               await rpc(player, 'get-room-info', request(player, room), 'room-info');
               samples.roomInfoRpc.push(performance.now() - started);
+              if (monitoring) {
+                await monitoring;
+                samples.monitoring.push(performance.now() - started);
+              }
+            }
+            if (player.side === 'blue' && iteration % 40 === 0) {
+              const file = '/tmp/load-notes-' + index;
+              const { editor } = await command(room, player, 'web-01', 'nano ' + file);
+              await command(room, player, 'web-01', 'nano', { id: editor.id, text: 'Inspection ' + iteration });
+              stats.nanoSaves++;
             }
             await delay(Math.max(0, settings.interval - (performance.now() - batch)));
           }
@@ -328,6 +348,8 @@ async function run() {
     await workload(settings.seconds / 2, 'restarted process');
     const workloadMs = workloadBeforeRestart + performance.now() - workloadAfterRestart;
     const loadCommands = stats.commands - setupCommands;
+    let archivedFlows = 0;
+    let forwardedFlows = 0;
     async function checkArchive(room) {
       await delay(Math.max(0, room.matchEndsAt + 200 - Date.now()));
       for (const side of ['red', 'blue']) {
@@ -335,6 +357,13 @@ async function run() {
         const archive = await rpc(player, 'get-historical-match', request(player, room), 'historical-match');
         assert.equal(archive.view.teamOperations.records.length, settings.perTeam);
         assert.ok(archive.view.teamOperations.records.every((record) => record.team === side));
+        if (side === 'blue') {
+          const traffic = archive.view.trafficMetrics;
+          assert.ok(traffic?.flows > 0, 'Expected traffic metrics in the archived round');
+          assert.equal(archive.view.monitoredTraffic, undefined);
+          archivedFlows += traffic.flows;
+          forwardedFlows += traffic.forwarded;
+        }
       }
       stats.archives++;
     }
@@ -381,6 +410,7 @@ async function run() {
       backendAverageCpuPercentOfOneCore: Number((activeCpuMs / (duration * 10)).toFixed(2)),
       backendPeakRssMiB: Number((Math.max(...resources.map(({ rss, peakRssKiB }) => Math.max(rss, peakRssKiB * 1024))) / 2 ** 20).toFixed(2)),
       rejectedOrTimedOutRate: (stats.rejected + stats.timeouts) / (stats.commands + stats.mutations),
+      archivedFlows, forwardedFlows,
       ...stats,
     }, null, 2));
   } catch (error) {

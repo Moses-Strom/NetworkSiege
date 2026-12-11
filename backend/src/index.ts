@@ -21,7 +21,7 @@ const createRoomPayloadSchema = roomRequest.extend({
 });
 const matchRequest = roomRequest.extend({ matchId: matchIdSchema.optional() });
 const readyRequest = matchRequest.extend({ playerId: nonblank, isReady: z.boolean() });
-const releaseSeatRequest = matchRequest.extend({ credential: inviteHash, targetId: z.string().uuid() }).strict();
+const releaseSeatRequest = matchRequest.extend({ credential: inviteHash, targetId: z.guid() }).strict();
 const roleRequest = matchRequest.extend({ playerId: nonblank, role: RoleSchema });
 const historyRequest = z.object({
   credential: z.string().regex(/^[0-9a-f]{64}$/), roomId: roomIdSchema.optional(),
@@ -191,7 +191,7 @@ function handleRoomAction<T extends { roomId: string; credential: string; player
 }
 
 function handleHistory<T extends { credential: string; roomId?: string }>(socket: Socket, event: string,
-  schema: z.ZodType<T, z.ZodTypeDef, unknown>, read: (playerId: string, data: T, database: Persistence) => void) {
+  schema: z.ZodType<T>, read: (playerId: string, data: T, database: Persistence) => void) {
   listen(socket, event, (data) => {
     const payload = schema.safeParse(data);
     if (!payload.success) {

@@ -1,9 +1,10 @@
+import { vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { webcrypto } from 'crypto';
 import { io } from 'socket.io-client';
 import App from './App';
 
-jest.mock('socket.io-client', () => ({ io: jest.fn() }));
+vi.mock('socket.io-client', () => ({ io: vi.fn() }));
 
 const guest = { playerId: 'a'.repeat(36), credential: 'b'.repeat(64) };
 const owner = { id: guest.playerId, name: 'Riley', role: 'red', connected: true, isReady: false };
@@ -20,13 +21,13 @@ function mockSocket() {
   const listeners = new Map();
   const socket = {
     connected: false,
-    connect: jest.fn(),
-    disconnect: jest.fn(() => {
+    connect: vi.fn(),
+    disconnect: vi.fn(() => {
       if (!socket.connected) return;
       socket.connected = false;
       listeners.get('disconnect')?.();
     }),
-    emit: jest.fn(),
+    emit: vi.fn(),
     on: (event, handler) => listeners.set(event, handler),
     removeAllListeners: () => listeners.clear(),
   };
@@ -61,7 +62,7 @@ test('issues a recovery code and restores the recovered guest before using room 
   expect(screen.getByLabelText('Save this code somewhere private')).toHaveValue(recovery);
   fireEvent.change(screen.getByLabelText('Saved recovery code'), { target: { value: recovery } });
   fireEvent.click(screen.getByRole('button', { name: 'Recover guest identity' }));
-  const auth = jest.fn();
+  const auth = vi.fn();
   io.mock.calls[0][1].auth(auth);
   expect(auth).toHaveBeenCalledWith({ recovery, nonce: expect.stringMatching(/^[0-9a-f]{64}$/) });
   receive('connect');
@@ -265,6 +266,32 @@ test('starts a user-confirmed investigation from an authorized Monitoring alert'
   }));
 });
 
+test('filters collected traffic and joins exact references across Monitoring evidence', () => {
+  const { receive } = mockSocket();
+  const matchId = 'a852fa4a-db97-4591-b5db-e49a67ffed32';
+  const flow = { source: '192.0.2.1', destination: '192.0.2.2', sourcePort: 51000, destinationPort: 80,
+    application: 'http', transport: 'tcp', status: 'completed', sensor: 'web-01', interface: 'eth0', direction: 'in',
+    packets: 6, bytes: 576, at: stamp, service: 'web-01/nginx', destinationDevice: 'web-01', correlation: 'SHOP-10' };
+  const events = ['Failed checkout · SHOP-1', 'Delivered checkout · SHOP-10'].map((message, index) => ({
+    id: index + 1, message, at: stamp, deviceId: 'web-01', unit: 'shop-probe', kind: 'service',
+    severity: 'info', observation: 'central',
+  }));
+  enterExercise(receive, { ...blueRoom, matchId }, { ...exercise, matchId, serverNow: stamp + 45_000, events,
+    monitoredTraffic: [flow, { ...flow, at: stamp + 40_000, correlation: 'SHOP-1', status: 'unavailable',
+      details: { kind: 'http', method: 'POST', host: 'store.siege.test', path: '/checkout', response: 503 } }] });
+  fireEvent.click(screen.getByRole('button', { name: 'Monitoring' }));
+  expect(screen.getByText('POST store.siege.test/checkout · 503')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Traffic time'), { target: { value: '30000' } });
+  expect(screen.queryByRole('button', { name: 'SHOP-10' })).toBeNull();
+  fireEvent.change(screen.getByLabelText('Transport'), { target: { value: 'udp' } });
+  expect(screen.getByText('No matching traffic received.')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Transport'), { target: { value: 'tcp' } });
+  fireEvent.click(screen.getByRole('button', { name: 'SHOP-1' }));
+  expect(screen.getByLabelText('Correlation reference')).toHaveValue('SHOP-1');
+  expect(screen.getByText(events[0].message)).toBeVisible();
+  expect(screen.queryByText(events[1].message)).toBeNull();
+});
+
 test('filters debrief scoring and shows the retained event’s collection status', () => {
   const { receive } = mockSocket();
   const ended = {
@@ -333,7 +360,7 @@ test('keeps a private invitation through a transport retry and clears it on reje
   fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: invitation } });
   fireEvent.click(screen.getByRole('button', { name: 'Redeem invitation' }));
   const { auth } = io.mock.calls.at(-1)[1];
-  const handshake = jest.fn();
+  const handshake = vi.fn();
   socket.active = true;
   receive('connect_error', { message: 'websocket error' });
   auth(handshake);
@@ -359,7 +386,7 @@ test('redeems private invitations through socket authentication and restricts ro
   fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: invitation } });
   fireEvent.click(screen.getByRole('button', { name: 'Redeem invitation' }));
   const { auth } = io.mock.calls.at(-1)[1];
-  const handshake = jest.fn();
+  const handshake = vi.fn();
   auth(handshake);
   expect(handshake).toHaveBeenCalledWith({ invitation });
   receive('connect');
@@ -376,7 +403,7 @@ test('redeems private invitations through socket authentication and restricts ro
 
 test('operates the selected virtual machine, preserves command history and renders a server debrief', () => {
   const { socket, receive } = mockSocket();
-  enterExercise(receive, blueRoom, exercise);
+  enterExercise(receive, blueRoom, { ...exercise, terminalCommands: ['hostname'] });
   fireEvent.click(screen.getByRole('button', { name: 'Network' }));
   expect(screen.getByRole('heading', { name: 'Network topology' })).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Exercise objectives' })).not.toBeInTheDocument();

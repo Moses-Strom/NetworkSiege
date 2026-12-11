@@ -155,7 +155,7 @@ it.each([
   ['origin missing', { SIEGE_PRIVATE_ORIGIN: undefined }, /requires an invite file and HTTPS origin/],
   ['origin invalid', { SIEGE_PRIVATE_ORIGIN: 'http://exercise.example.ts.net' }, /requires an HTTPS origin/],
   ['manifest unreadable', { SIEGE_INVITES_FILE: file + '.missing' }, /ENOENT/],
-  ['manifest invalid', { SIEGE_INVITES_FILE: file + '.invalid' }, /Expected array/],
+  ['manifest invalid', { SIEGE_INVITES_FILE: file + '.invalid' }, /expected array/i],
   ['nonloopback private binding', { SIEGE_HOST: '0.0.0.0' }, /requires 127.0.0.1/],
   ['invalid mode', { SIEGE_MODE: 'privte' }, /SIEGE_MODE/],
   ['private settings without mode', { SIEGE_MODE: undefined }, /SIEGE_MODE/],

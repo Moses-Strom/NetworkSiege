@@ -12,6 +12,24 @@
 > **Workflow:** One Bionic project, one shared Git repository, one working session at a time (unless separate worktrees/branches are intentionally used). The agent may use its own development tools to install approved dependencies, run tests, and edit repository files; *player-supplied game commands must never execute those tools.*
 
 
+## Alpha 0.14 nano availability
+
+If the console becomes unavailable while nano is open, the editor shows its pending text in read-only mode. When the console returns, editing resumes if the file is writable. If a restart expired the editor handle, reopen the same file and use the explicit draft restore when offered.
+
+Save writes the virtual file. Follow the terminal reply and the unit's help to apply changes that require reload or restart. Confirm the effective service state after applying the change.
+
+## Alpha 0.13 command reference
+
+- `help` and `help topics` show the concise reference. `help ALL` lists the commands supported in the current console. Use `help ALL 2` when prompted to continue. The spelling of `help ALL` is case-insensitive. `help COMMAND`, `man COMMAND`, `help --search KEYWORD`, and `help next` remain available.
+- `tcpdump -i eth0 icmp dst host 192.0.2.60` selects an interface and filters by destination address. `tcpdump -i eth0 udp dst port 53 --since 30 -c 5 --summary` summarizes up to five matching records from the last 30 simulated seconds. `src` and `dst` qualify `host` or `port`. An unqualified filter matches either endpoint. Use `help tcpdump` for bounds and permissions.
+- `nano /tmp/notes` opens or prepares a virtual text file. Ctrl+O saves, Ctrl+X exits, Ctrl+K cuts a line, Ctrl+U pastes it, Ctrl+W searches, and Ctrl+G opens editor help. The editor also has touch controls and confirms discard of unsaved changes. Saves are limited to 4,096 bytes and fail if a newer write changed the file. Reopen it to compare your draft with the current version.
+- On a supported Blue console, `sudo nano /etc/ssh/sshd_config` edits the fictional SSH configuration. `sudo sshd -t` validates the saved file and `sudo systemctl reload sshd` applies it to subsequent virtual connections. The forwarder configuration follows the same save-and-reload pattern. Managed journal, account and resolver files are read-only in nano.
+
+### Alpha 0.13B additions
+
+- `tcpdump` displays visible DNS answers or response errors, HTTP request metadata, service operations and simulated timing when those fields are available. On Red's workstation it reads the requesting player's own observations. An authorized review account can inspect eligible background flows on its current virtual interface. In Blue Monitoring, a collected `SSH-n` or `SHOP-n` reference can narrow the traffic, alert and journal views together.
+- To recover an unsaved draft, reopen the same writable file with `nano` on the same Blue base console and browser tab. Choose **Restore unsaved draft** when offered. If the saved revision changed, the editor shows a conflict and lets you discard the draft. Use the ordinary save and service commands when ready to apply the edit. Drafts expire after 15 minutes and are cleared when the client leaves the round or opens a rematch.
+
 ## Start-of-session procedure — required
 
 1. Inspect the existing repository and `git status`; do **not** assume prior sessions are complete.

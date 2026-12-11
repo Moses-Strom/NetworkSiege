@@ -1,5 +1,122 @@
 # Implementation tasks
 
+## Competition v10 dependency security
+
+- [x] Update the backend Socket.IO transport and migrate shared and backend validation to Zod 4.6.7. Full and production lockfile audits for both packages report zero findings.
+- [x] Replace the affected CRA build and test toolchain with Vite and Vitest. The frontend audit dropped from 36 findings to three entries under the Node Socket.IO client transport.
+- [x] Pass all 24 frontend tests and production Chrome smoke tests for Portal Beginner, Enterprise Intermediate and E-commerce Advanced at 390, 820, 1280 and 1920 pixels.
+- [x] Pass all 43 SQLite persistence and real-client cases in isolation with Jest open-handle diagnostics. The suite finished in about 217 seconds. The private E-commerce recovery test took 5.825 seconds across three backend launches.
+- [x] Pass 396 backend tests across 28 suites, including two additional schema compatibility tests. Pass shared, backend and frontend builds, no-emit TypeScript checks and the Git whitespace check.
+- [x] Verify the 62-file release inventory and digests. Install the shared and backend production locks in a fresh Windows extraction, then verify the HTTP health response, HTML, all five built assets and two authenticated WebSocket players joining the same room.
+- [ ] Adopt a supported Engine.IO client release that resolves patched `ws`. Recheck the browser bundle and rerun the Node client integration suite.
+- [ ] Verify Debian SSH-tunneled operation, private two-device HTTPS and WebSocket behavior, and the operator restore drill before widening deployment. [Dependency review and deployment decisions](docs/BETA_RC3_SECURITY.md#dependency-review-for-competition-v10)
+
+## Alpha 0.14B Competition v10
+
+- [x] Reproduce the v9 outage incentive in Portal, Enterprise and E-commerce. Check v10 Red and Blue adjudication across all nine scenario and difficulty combinations, including Red completion before later containment.
+- [x] Verify that an inactive service can still be inspected from an authorized restricted session. Verify tested service, directory, legitimate traffic and service permission interruptions, credential revocation versus explicit disconnect, recovery, and contested deadlines.
+- [x] Restore a saved v9 round through SQLite, confirm its historical verdict, and start a v10 rematch with the old archive intact.
+- [x] Verify production Red and Blue debriefs in independent Chrome contexts for Portal Beginner, Enterprise Intermediate and E-commerce Advanced at 390, 820, 1280 and 1920 pixels.
+- [x] Verify three concurrent E-commerce rooms and 12 real clients through SQLite restart and one rematch per room. The run completed six archives, reconnected all 12 clients, and reported zero rejected requests or timeouts.
+- [x] Verify the 62-file runtime archive and import the extracted backend with the existing runtime dependencies.
+- [x] Pass 394 backend tests across 28 suites and 24 frontend tests across two suites. Build shared, backend and the production frontend. Pass all three no-emit TypeScript checks and the Git whitespace check.
+- [ ] Run the nine human matches, record fixed-seed incentive comparisons, and assess the strict Attack availability condition, workflow clarity, and Advanced completion. [Playtest guide](docs/BETA_RC2_VALIDATION.md#human-playtesting)
+
+## Alpha 0.14 gameplay and Beta readiness
+
+- [x] Reproduce and record the Competition v9 uptime incentive with a healthy and an interrupted Portal workflow in `backend/src/simulation/identityReview.test.ts`.
+- [x] Verify virtual nano preserves pending text and makes the editor read-only when its console is unavailable. Frontend tests cover drafts and discard. Backend integration verifies stale and foreign editor handles.
+- [x] Correct the runtime archive allowlist and verify the extracted server serves HTML and assets and admits two real clients to the same loopback room.
+- [x] Pass 382 backend and 24 frontend tests, shared/backend/frontend builds and TypeScript checks. Pass the three-scenario production Chrome smoke at four viewport widths.
+- [x] Complete the four-room E-commerce restart and rematch load run. All 16 clients reconnect and eight archives complete without rejected requests or timeouts.
+- [x] Repeat the original three-room benchmark on its own. All 12 clients reconnect, six archives complete, and terminal and Monitoring p95 remain close to the prior baseline.
+- [ ] Run and debrief human playtests across all nine combinations. Compare healthy prevention, workflow interruption, and post-completion containment on fixed seeds.
+- [ ] Perform target-host private access, backup restoration, and physical keyboard, clipboard, and touch checks. Record current results in the [Alpha 0.14 assessment](docs/BETA_1_0.md#alpha-014-readiness-assessment).
+
+Use the [playtest protocol](docs/BETA_RC2_VALIDATION.md#human-playtesting) to record player decisions and distinguish outcomes from proposed rule changes.
+
+## Alpha 0.13B advanced investigation
+
+- [x] Verify virtual DNS and HTTP metadata, matching checkout references, scoped Red capture, policy denial patterns, forwarding outages and retention migration. Coverage lives in `backend/src/simulation/traffic.test.ts` and `backend/src/simulation/identityReview.test.ts`.
+- [x] Verify Blue Monitoring filters and explicit nano draft recovery. React tests cover confirmation and revision conflicts. Virtual filesystem tests cover same-tick replacement. Real Socket.IO tests cover authorized reopening after process restart.
+- [x] Run the production Chrome smoke in isolated Red and Blue contexts for Small Business Portal on Beginner, Corporate Enterprise on Intermediate and E-commerce Infrastructure on Advanced. The smoke checks draft recovery after page reload, capture visibility, Monitoring references, session transitions, archived replay and rematch at 390, 820, 1280 and 1920 pixels.
+- [x] Run sustained local Socket.IO coverage with 12 clients in three concurrent E-commerce rooms. The harness exercises background activity, captures, monitoring, maintenance, nano saves, SQLite restart, reconnection, archives and rematches.
+- [x] Pass 381 backend tests across 28 suites and 23 frontend tests across two suites. Shared, backend and frontend builds and no-emit TypeScript checks passed. Git whitespace checks passed.
+- [ ] Add HTTPS/TLS coverage if a scenario gains a simulated HTTPS listener.
+- [ ] Measure longer sessions on the target deployment and run human playtests across scenarios and difficulties.
+
+The local load run used `node backend/scripts/team-operations-load.cjs --matches=3 --perTeam=2 --seconds=135 --interval=850 --rematches=1`. It ran for 241.30 seconds with 135.72 seconds of primary workload, 2,442 terminal commands, 132 captures, 42 nano saves, and six completed archives. All 12 clients reconnected in 62.97 ms after the restarted backend reached its listening state in 353.15 ms. The run reported zero rejections, connection failures or timeouts. Peak backend RSS was 185.77 MiB. The SQLite file grew from 1,175,552 bytes at the first sample to 2,043,904 bytes after archiving.
+
+| Local latency | p50 | p95 |
+| --- | ---: | ---: |
+| Terminal round trip | 64.98 ms | 125.02 ms |
+| Blue projection requested via room info | 93.48 ms | 125.07 ms |
+| SQLite room checkpoint | 6.38 ms | 9.45 ms |
+
+The workload used the traffic build before the final filesystem revision fix. A separate process-restart test verifies that fix with SQLite and real Socket.IO clients.
+
+## Alpha 0.13 investigation and editing
+
+- [x] Verify dispatcher-derived `help ALL` pagination, case variants, permissions and package families. Domain tests cover all nine scenario and difficulty combinations. The real-client staged objectives test covers workstation, Blue administration and restricted remote contexts.
+- [x] Verify retained capture filtering, Red private evidence, Blue sensor health, and the collected-refusal pattern in `backend/src/simulation/traffic.test.ts`. Real clients match collected SSH authentication references to journal entries and restore the retained records after a backend restart.
+- [x] Verify virtual nano authorization, stale writes, SSH reload and SQLite restoration with real clients. Domain tests verify that validated checkout edits change E-commerce order acceptance. Frontend tests verify editor shortcuts and discard confirmation.
+- [x] Verify isolated production Red and Blue browser contexts for Small Business Portal on Beginner, Corporate Enterprise on Intermediate, and E-commerce Infrastructure on Advanced. The smoke covers `help ALL`, capture, private evidence, Monitoring, nano save and discard, page reload, debrief and rematch. Layout checks use 390, 820, 1280 and 1920 pixels.
+- [x] Recover same-tab Blue base-console drafts after reopening an authorized writable file. See the Alpha 0.13B verification above.
+- [x] Add DNS and HTTP metadata and extend correlation to checkout and service recovery. HTTPS/TLS depends on future virtual listener support.
+- [x] Extend scenario-specific baselines and bound configurable retention. See the Alpha 0.13B load check above.
+
+## Alpha 0.12 staged objectives
+
+- [x] Verify session continuity and workflow verification in all three scenarios with real Socket.IO clients, including route switching, interruption, restart and rematch. The staged-round test also verifies single credit and immutable archives.
+- [x] Verify production projection, evidence, debrief and role isolation in independent Chrome contexts. Run Small Business Portal on Beginner, Corporate Enterprise on Intermediate and E-commerce Infrastructure on Advanced. Check workspace widths of 390, 820, 1280 and 1920 pixels.
+- [x] Verify saved Competition v8 outcomes and archive readability, both workflow seed variants, deadline expiration, complete defense with healthy services, and identical terminal command access across difficulties.
+- [x] Pass 370 backend tests across 28 suites and 20 frontend tests. Build and type-check shared, backend and frontend and pass the Git whitespace check.
+- [ ] Run the [human playtest matrix](docs/OPERATIONAL_SCENARIO.md#human-playtest-plan) and record timing, confusion and balance data.
+- [ ] Expand business workflow objectives with independent game-record actions and evidence-based recovery reporting.
+
+## Alpha 0.11B identity progression
+
+- [x] Extend virtual filesystem and SSH authorization to use service identities, supplementary groups, and scoped synthetic trust.
+- [x] Verify restricted handover admission, participant-private discovery, saved checkpoints, permission containment, and Competition v8 wins in all three scenarios at every difficulty in `identityReview.test.ts`.
+- [x] Verify simulated certificate expiration and independent E-commerce database and inventory authorization in the same domain suite.
+- [x] Exercise all three handovers with real Socket.IO clients in `persistence.test.ts`. Verify proactive hardening, service authorization failure and recovery, routing denial, trust revocation and continuity, explicit disconnect, collector visibility, room isolation, restart, archives, and rematch reset.
+- [x] Exercise all three handovers in isolated production Chrome Red and Blue contexts. Verify the alternate review document after restricting the original, trust revocation with session continuity, explicit disconnect, monitoring, debrief, and rematch. Check widths of 390, 820, 1280, and 1920 pixels.
+- [x] Pass 359 backend tests in 28 suites and all 20 frontend tests. Build and type-check shared, backend, and frontend and pass Git whitespace checks.
+- [ ] Measure handover usage, containment, and service recovery with human teams before changing Competition v8 balance.
+
+## Alpha 0.11 managed SSH checkpoint
+
+- [x] Verify synthetic key account binding and safe file modes, certificate issuer and principal decisions, revocation, and simulated expiry and account lock in the SSH domain tests.
+- [x] Verify room-scoped Blue SSH administration, local and forwarded authentication evidence, SQLite restart recovery, Competition v8 archives, and fresh trust state on rematch with real Socket.IO clients in all three normal scenarios.
+- [x] Verify managed SSH revocation, existing-session continuity and rejected new login in separate production Chrome contexts in all three normal scenarios. The same runs cover existing review containment, debrief, rematch lobby, and workspace widths from 390 to 1920 pixels.
+- [x] Pass 351 backend tests across 27 suites and 20 frontend tests. Build and type-check shared, backend, and frontend and pass the Git whitespace check.
+- [ ] Expand the shared model with service identities, supplementary group membership, and resource permissions.
+- [ ] Expand scenario-specific review objectives, permission-scoped observations, and identity and recovery metrics. Measure Competition v8 outcomes before changing balance.
+
+## Alpha 0.10 virtual traffic and learning
+
+- [x] Add categorized terminal help, manuals, search, syntax hints, and server-projected command names for autocomplete.
+- [x] Run 344 backend tests and 20 frontend tests. Build and type-check shared, backend, and frontend.
+- [x] Verify deterministic activity, difficulty guidance, virtual capture permissions and interface filtering, sensor and collector outages, and E-commerce dependency failure and recovery.
+- [x] Verify captures, SQLite restart recovery, room isolation, Competition v8 archives, and rematch cleanup with real Socket.IO clients.
+- [x] Exercise Red and Blue workflows in separate production Chrome contexts in all three normal scenarios. Check Monitoring and Network at 390, 820, 1280, and 1920 pixels.
+- [x] Run three concurrent E-commerce rooms with 12 WebSocket clients for 120.88 seconds. Restore all clients after a backend restart and verify three archives with 153 flows, including 24 forwarded observations. The backend peaked at 174.04 MiB RSS. SQLite measured 831,488 bytes before restart and 1,372,160 bytes after archiving. The workload included 936 terminal commands and 912 collaboration changes, with zero rejections or timeouts.
+- [ ] Measure deployment-scale SQLite retention and capacity over longer concurrent sessions.
+- [ ] Evaluate richer passive Red observations and additional anomaly types with human playtests. [Scenario behavior](docs/OPERATIONAL_SCENARIO.md#alpha-010-traffic-and-guidance)
+
+## Alpha 0.9B Integrated Red Team gameplay
+
+- [x] Enable shared stateful access by default in normal Portal, Enterprise and E-commerce rooms. Retain earlier versioned scenarios and Kernel Maintenance.
+- [x] Verify both opportunities per scenario, proactive policy hardening, scoped access, collector filtering, trust revocation, restart, rematch, and Competition v8 archives with domain and real Socket.IO tests.
+- [x] Verify production Chrome playthroughs in all three normal scenarios, including archived debrief, replay, and layout checks at 390, 820, 1280 and 1920 pixels.
+- [ ] Run human balance and discovery playtests, compare round metrics across seeds, and evaluate additional review objectives. [Integrated review objectives](docs/OPERATIONAL_SCENARIO.md#integrated-review-objectives)
+
+## Alpha 0.9 Stateful Access
+
+- [x] Add a versioned Small Business Portal profile with per-player observations, two fictional grant routes, restricted virtual sessions, Blue countermeasures, forwarding-aware evidence, and a state-based objective. [Scenario rules](docs/OPERATIONAL_SCENARIO.md#stateful-access-profile)
+- [x] Verify real Socket.IO reconnect, process restart, containment, a Competition v7 archive, and a clean rematch. Exercise Red discovery and access, Blue monitoring and revocation, and historical debrief in the production Chrome workspace.
+- [ ] Playtest route discovery, response windows, scoring, and difficulty balance with human teams under the integrated rules.
+
 ## Beta 1.0 release verification
 
 - [ ] Validate the deployed build from two physical devices on a trusted LAN and over private HTTPS using the [operator checklist](docs/PERSISTENCE.md#two-device-private-access-checklist).
@@ -12,11 +129,11 @@
 - [x] Verify the local SQLite restore drill preserves consumed and revoked invites, retired credentials, recovery restrictions, and archive authorization with current markers.
 - [x] Assemble and inspect the local RC3 runtime archive for local data, credentials, and test artifacts. Repeat the inspection for any rebuilt archive. [Release package procedure](docs/BETA_RC3_SECURITY.md#build-and-inspect-the-runtime-package)
 
-The [release acceptance matrix](docs/BETA_1_0.md#acceptance-matrix) tracks current results and outstanding gates. Older milestones below describe the evidence recorded at those checkpoints.
+The [release gates](docs/BETA_1_0.md#release-gates) track current results and outstanding checks. Older milestones below describe the evidence recorded at those checkpoints.
 
 The multiplayer lobby backend was verified on 22 November 2026 and the React lobby on 23 November 2026. See [development direction](docs/DEVELOPMENT_DIRECTION.md) for ordering and [GAME_DESIGN.md](docs/GAME_DESIGN.md) for detailed gameplay requirements.
 
-Alpha 0.2 extends the Small Business Portal exercise. The [README](README.md#alpha-02--small-business-portal) documents its terminal, phase timing, and scoring.
+Alpha 0.2 extends the Small Business Portal exercise. The [development archive](docs/archive/README_DEVELOPMENT_HISTORY.md#alpha-02--small-business-portal) documents its terminal, phase timing, and scoring.
 
 ## Verified existing pieces
 
@@ -75,7 +192,7 @@ Alpha 0.2 extends the Small Business Portal exercise. The [README](README.md#alp
 - [x] Verify multiple paths to the portal objectives, limited seeded address and cron variation, and access-objective reassignment after both attempted routes remain blocked through the review interval. Keep the original match deadline and defensive changes.
 - [x] Distinguish local journals, forwarded events, sensor alerts, and service health. Verify that blocked or disabled collection leaves local evidence and skips missed entries.
 - [x] Measure required service availability during Attack, score sustained Red objectives and verified route exhaustion, and show outcomes in the final debrief.
-- [x] Keep loopback as the default, support explicit host and port configuration, and serve the frontend and Socket.IO from the same origin. Document [Windows LAN setup](README.md#windows-trusted-lan-testing) and [Tailscale Serve deployment](README.md#invite-only-private-testing-over-tailscale-serve).
+- [x] Keep loopback as the default, support explicit host and port configuration, and serve the frontend and Socket.IO from the same origin. Document [Windows LAN setup](docs/PRIVATE_DEPLOYMENT.md#windows-trusted-lan-testing) and [Tailscale Serve deployment](docs/PRIVATE_DEPLOYMENT.md#invite-only-private-testing-over-tailscale-serve).
 - [x] Pass 228 backend tests and six frontend tests. Build and type-check shared, backend, and frontend. The backend suite includes real Socket.IO tests for private access, stale replacement sockets, remote-context reconnection, and room isolation.
 - [x] Verify the production build with Red and Blue Chrome sessions at 1280 and 390 pixels plus a separate lobby. The test covered hidden topology, discovery, virtual SSH, a dependency outage, investigation, recovery, firewall denial, and the debrief. A separate browser run verified invite-only access and WebSocket upgrades over local HTTPS.
 - [ ] Verify deployment from a second LAN device and through Tailscale Serve on a configured private tailnet.

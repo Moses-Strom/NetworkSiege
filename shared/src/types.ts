@@ -64,7 +64,12 @@ export const MatchConfigSchema = z.object({
   seed: z.string().min(1).max(128),
   ruleset: z.enum(['operational', 'classic']).optional(),
   maintenanceProfile: z.literal('kernel').optional(),
-  scenario: z.enum(['corporate-enterprise', 'e-commerce']).optional(),
+  scenario: z.enum(['portal-access-v1', 'corporate-enterprise', 'e-commerce']).optional(),
+  accessRules: z.union([z.literal(1), z.literal(2)]).optional(),
+  trafficRules: z.literal(1).optional(),
+  sshTrustRules: z.literal(1).optional(),
+  identityRules: z.literal(1).optional(),
+  objectiveRules: z.union([z.literal(1), z.literal(2)]).optional(),
   preparationSeconds: z.number().int().min(5).max(3600).optional(),
 }).refine(({ durationMinutes, preparationSeconds }) => preparationSeconds === undefined ||
   preparationSeconds < durationMinutes * 60, { path: ['preparationSeconds'], message: 'Preparation must end before the match deadline' })
@@ -72,7 +77,19 @@ export const MatchConfigSchema = z.object({
     { path: ['maintenanceProfile'], message: 'Kernel maintenance requires the operational ruleset' })
   .refine(({ scenario, ruleset, maintenanceProfile, difficulty }) => !scenario ||
     (ruleset !== 'classic' && !maintenanceProfile && ['beginner', 'intermediate', 'advanced'].includes(difficulty)),
-    { path: ['scenario'], message: 'The scenario requires an operational difficulty and its own configuration' });
+    { path: ['scenario'], message: 'The scenario requires an operational difficulty and its own configuration' })
+  .refine(({ accessRules, scenario, ruleset, maintenanceProfile }) => accessRules !== 2 ||
+    (scenario !== 'portal-access-v1' && ruleset !== 'classic' && !maintenanceProfile),
+    { path: ['accessRules'], message: 'Integrated access requires a standard operational scenario' })
+  .refine(({ trafficRules, accessRules, difficulty }) => trafficRules === undefined ||
+    (accessRules === 2 && ['beginner', 'intermediate', 'advanced'].includes(difficulty)),
+    { path: ['trafficRules'], message: 'Traffic requires an integrated operational round' })
+  .refine(({ sshTrustRules, trafficRules }) => sshTrustRules === undefined || trafficRules === 1,
+    { path: ['sshTrustRules'], message: 'Managed SSH trust requires a traffic-enabled operational round' })
+  .refine(({ identityRules, sshTrustRules }) => identityRules === undefined || sshTrustRules === 1,
+    { path: ['identityRules'], message: 'Identity progression requires managed SSH trust' })
+  .refine(({ objectiveRules, identityRules }) => objectiveRules === undefined || identityRules === 1,
+    { path: ['objectiveRules'], message: 'Staged objectives require identity progression' });
 
 export type MatchConfig = z.infer<typeof MatchConfigSchema>;
 
@@ -100,7 +117,8 @@ export const teamNoteTextLimit = 400;
 export const extraTerminalLimit = 4;
 export const terminalHistoryLimit = 32;
 export const terminalOutputLimit = 4096;
-export const terminalSessionIdSchema = z.string().uuid();
+export const virtualEditorLimit = 4096;
+export const terminalSessionIdSchema = z.guid();
 const terminalDeviceIdSchema = z.string().min(1).max(32);
 export const teamNoteActionSchema = z.object({
   kind: z.literal('note'),
@@ -112,10 +130,12 @@ export const teamNoteActionSchema = z.object({
 export const SimulationActionSchema = z.object({
   roomId: z.string().min(1).max(256),
   credential: z.string().regex(/^[0-9a-f]{64}$/),
-  matchId: z.string().uuid().optional(),
+  matchId: z.guid().optional(),
   action: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('terminal'), deviceId: terminalDeviceIdSchema,
-      sessionId: terminalSessionIdSchema.optional(), command: z.string().min(1).max(512) }).strict(),
+      sessionId: terminalSessionIdSchema.optional(), command: z.string().min(1).max(512),
+      editorSave: z.object({ id: z.guid(), text: z.string().max(virtualEditorLimit) }).strict().optional(),
+    }).strict(),
     z.object({ kind: z.literal('terminal-open'), deviceId: terminalDeviceIdSchema, sessionId: terminalSessionIdSchema }).strict(),
     z.object({ kind: z.literal('terminal-close'), sessionId: terminalSessionIdSchema }).strict(),
     z.object({ kind: z.literal('incident'), incidentId: z.enum(['web-disruption', 'account-activity', 'config-drift']) }).strict(),
@@ -147,6 +167,16 @@ export interface TerminalResult {
   output: string;
   exitCode: number;
   clear?: true;
+  editor?: VirtualEditor;
+}
+
+export interface VirtualEditor {
+  id: string;
+  path: string;
+  text: string;
+  writable: boolean;
+  draftScope?: string;
+  draftRevision?: string;
 }
 
 export type TerminalEntry = { command: string; result: TerminalResult };
@@ -195,7 +225,7 @@ export interface TeamNote {
 
 export interface DetectionAlertView {
   id: number;
-  rule: 'customer-failure' | 'service-outages';
+  rule: 'customer-failure' | 'service-outages' | 'restricted-session' | 'traffic-failure';
   severity: 'warning' | 'critical';
   at: number;
   acknowledged: boolean;
@@ -203,14 +233,52 @@ export interface DetectionAlertView {
 }
 
 export interface ObjectiveView {
-  id: IncidentId;
+  id: IncidentId | 'session-continuity' | 'workflow-verification';
   title: string;
   description: string;
   outcome: 'available' | 'pending' | 'completed' | 'contained' | 'expired' | 'exhausted';
   resolvesAt?: number;
+  interruptions?: number;
 }
 
+export type TrafficDetails =
+  | { kind: 'dns'; name: string; type: 'A'; response: 'NOERROR' | 'NXDOMAIN' | 'NO_RESPONSE'; answer?: string; ttl?: 60 }
+  | { kind: 'http'; method: 'GET' | 'POST'; host: string; path: '/' | '/status' | '/checkout' | '/orders'; response?: 200 | 201 | 404 | 503 }
+  | { kind: 'service'; operation: 'health-check' | 'authentication' | 'connect' | 'delivery' | 'forward' };
+
+export interface TrafficObservation {
+  at: number;
+  source: string;
+  destination: string;
+  sourcePort: number;
+  destinationPort: number;
+  transport: 'tcp' | 'udp' | 'icmp';
+  application: string;
+  status: 'completed' | 'unavailable' | 'denied';
+  packets: number;
+  bytes: number;
+  encrypted: boolean;
+  direction: 'in' | 'out';
+  interface: string;
+  sshAuthentication?: 'accepted' | 'refused';
+  correlation?: string;
+  service?: string;
+  details?: TrafficDetails;
+  elapsedMs?: number;
+  sourceDevice?: string;
+  destinationDevice?: string;
+  policyDenied?: true;
+}
+
+export type TrafficEvidence = Pick<TrafficObservation, 'at' | 'source' | 'destination' | 'destinationPort' | 'transport' | 'status' | 'details'> & {
+  application: 'dns' | 'http' | 'ssh' | 'journal' | 'auth' | 'repository' | 'database' | 'inventory' | 'mail' | 'icmp';
+};
+
 export interface SimulationSnapshot {
+  terminalCommands?: string[];
+  monitoredTraffic?: (TrafficObservation & { sensor: string; pattern?: 'Repeated SSH refusals' | 'Repeated policy denials' })[];
+  observedTraffic?: TrafficEvidence[];
+  trafficMetrics?: { flows: number; forwarded: number; redCaptures: number; blueCaptures: number };
   roomId: string;
   matchId?: string;
   scenario: string;
@@ -236,6 +304,7 @@ export interface SimulationSnapshot {
     terminal?: TerminalContextView;
     firewall?: string;
     forwarding?: 'connected' | 'stopped' | 'unreachable';
+    trafficSensor?: 'collecting' | 'offline' | 'forwarding unavailable';
   }[];
   links: { from: string; to: string; sourceAddress?: string; targetAddress?: string; probe: 'ICMP' | 'HTTP'; reachable: boolean; at?: number }[];
   terminalSessions?: TerminalSessionView[];
@@ -248,6 +317,8 @@ export interface SimulationSnapshot {
   teamOperations?: TeamOperationsView;
   teamEvidence?: TeamEvidence[];
   objectives?: ObjectiveView[];
+  objectiveTarget?: 2 | 3;
+  competitionVersion?: 10;
   monitoringOnline?: boolean;
   detectionAlerts?: DetectionAlertView[];
   alert?: string;
@@ -255,14 +326,50 @@ export interface SimulationSnapshot {
   operational?: true;
   assignedObjective?: IncidentId;
   objectiveNotice?: string;
+  portalProgress?: { discovered: boolean; investigated: boolean; accessed: boolean; verified: boolean };
+  portalMetrics?: PortalMetrics;
   debrief?: {
-    winner: 'blue' | 'red' | 'tie';
+    winner: MatchWinner;
+    competition10?: Competition10Debrief;
     availabilityPoints: number;
     recoveryPoints: number;
     objectivePoints: number;
     preventionPoints?: number;
     disruptionPoints?: number;
     timelineTruncated: boolean;
+  };
+}
+
+export type MatchWinner = 'blue' | 'red' | 'tie' | 'contested';
+
+export interface Competition10Debrief {
+  redSucceeded: boolean;
+  preventionSucceeded: boolean;
+  containmentSucceeded: boolean;
+  operationsSucceeded: boolean;
+  activeAccessAtDeadline: boolean;
+  preventionAt?: number;
+  containmentAt?: number;
+  continuityAt?: number;
+  inspectionAt?: number;
+  routesUsed: ('support-card' | 'release-card' | 'identity-review')[];
+  helpUses: { red: number; blue: number };
+  outages: { id: string; firstFailureAt: number; lastRecoveryAt?: number; interruptions: number }[];
+}
+
+export interface PortalMetrics {
+  firstDiscoveryAt?: number;
+  firstAccessAt?: number;
+  firstVerificationAt?: number;
+  firstDetectionAt?: number;
+  firstContainmentAt?: number;
+  preventionAt?: number;
+  completedAt?: number;
+  impactMs: number;
+  routesHardened?: number;
+  identity?: {
+    observations: number; attempts: number; denials: number; sessions: number; closures: number; reviews: number;
+    trustChanges: number; groupChanges: number; serviceDenials: number; serviceRecoveries: number;
   };
 }
 
@@ -284,8 +391,8 @@ export interface MatchHistoryEntry {
   difficulty: MatchConfig['difficulty'];
   participants: Pick<HistoricalPlayer, 'name' | 'role'>[];
   score: { blue: number; red: number };
-  winner: 'blue' | 'red' | 'tie';
-  scoringVersion?: 'legacy-v1' | 'competition-v2' | 'competition-v3' | 'competition-v4' | 'competition-v5' | 'competition-v6';
+  winner: MatchWinner;
+  scoringVersion?: 'legacy-v1' | 'competition-v2' | 'competition-v3' | 'competition-v4' | 'competition-v5' | 'competition-v6' | 'competition-v7' | 'competition-v8' | 'competition-v9' | 'competition-v10';
   serviceUptime?: Pick<RequiredServiceStatus, 'id' | 'name' | 'uptimePercent'>[];
   objectiveOutcomes?: Pick<NonNullable<SimulationSnapshot['objectives']>[number], 'id' | 'title' | 'outcome'>[];
 }
@@ -345,7 +452,7 @@ export const ActionEnvelopeSchema = z.object({
   requestId: z.string().min(1),
   roomId: z.string().min(1),
   actionType: z.string().min(1),
-  payload: z.record(z.any()),
+  payload: z.record(z.string(), z.any()),
   timestamp: z.date(),
 });
 
@@ -356,7 +463,7 @@ export const ResponseEnvelopeSchema = z.object({
   requestId: z.string().min(1),
   success: z.boolean(),
   message: z.string().optional(),
-  data: z.record(z.any()).optional(),
+  data: z.record(z.string(), z.any()).optional(),
   timestamp: z.date(),
 });
 

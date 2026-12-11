@@ -1,8 +1,9 @@
 import { KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
-import type { AvailabilitySample, SimulationAction, SimulationSnapshot, TerminalContextView, TerminalEntry, TerminalSessionView } from '../../../shared/src/types';
+import type { AvailabilitySample, SimulationAction, SimulationSnapshot, TerminalContextView, TerminalEntry, TerminalResult, TerminalSessionView, VirtualEditor } from '../../../shared/src/types';
 import type { useLobby } from '../useLobby';
 import { Topology } from './Topology';
 import { InvestigationLink, OperationsTimeline, TeamOperations } from './TeamOperations';
+import { VirtualNano } from './VirtualNano';
 import './GameWorkspace.css';
 
 const phaseNames = { preparation: 'Preparation', attack: 'Attack', ended: 'Ended' };
@@ -36,11 +37,19 @@ function useElapsed(serverNow: number, active: boolean) {
   return elapsed;
 }
 
-function Terminal({ id, hostName, terminal, entries, durable, available, offline, busy, visible, focusCommand, run }: {
+function Terminal({ id, hostName, terminal, entries, commandNames, durable, available, offline, busy, visible, focusCommand, run,
+  editorReply, clearEditorReply, roundId }: {
   id: string; hostName: string; terminal: TerminalContextView; entries: TerminalEntry[]; durable: boolean;
-  available: boolean; offline: boolean; busy: boolean; visible: boolean; focusCommand: boolean; run: (command: string) => void;
+  available: boolean; offline: boolean; busy: boolean; visible: boolean; focusCommand: boolean;
+  run: (command: string, save?: { id: string; text: string }) => void;
+  editorReply?: TerminalResult;
+  roundId?: string;
+  clearEditorReply: (value: undefined) => void;
+  commandNames?: string[];
 }) {
   const [command, setCommand] = useState('');
+  const [editor, setEditor] = useState<VirtualEditor>();
+  const [editorStatus, setEditorStatus] = useState<TerminalResult>();
   const historyIndex = useRef<number | null>(null);
   const draft = useRef('');
   const output = useRef<HTMLDivElement>(null);
@@ -56,15 +65,23 @@ function Terminal({ id, hostName, terminal, entries, durable, available, offline
     if (visible && wasAtBottom.current && output.current) output.current.scrollTop = output.current.scrollHeight;
   }, [entries, visible, interrupted, hint, submitted]);
   useEffect(() => {
-    if (visible && available && focusCommand) input.current?.focus({ preventScroll: true });
-  }, [visible, available, focusCommand]);
+    if (visible && available && focusCommand && !editor) input.current?.focus({ preventScroll: true });
+  }, [visible, available, focusCommand, editor]);
   useEffect(() => { if (!busy) setSubmitted(undefined); }, [busy]);
   useEffect(() => {
     setCommand('');
     setHint('');
     setInterrupted(false);
     historyIndex.current = null;
+    setEditor(undefined);
+    setEditorStatus(undefined);
   }, [terminal.host, terminal.user]);
+  useEffect(() => {
+    if (!editorReply) return;
+    if (editorReply.editor) setEditor(editorReply.editor);
+    setEditorStatus(editorReply);
+    clearEditorReply(undefined);
+  }, [editorReply, clearEditorReply]);
   const prompt = `${terminal.user}@${terminal.host ?? hostName}:${terminal.cwd}${terminal.user === 'root' ? '#' : '$'}`;
 
   function submit() {
@@ -105,10 +122,7 @@ function Terminal({ id, hostName, terminal, entries, durable, available, offline
       const prefix = command.replace(/^\s+/, '');
       const options = prefix.startsWith('cd ') || prefix.startsWith('cat ')
         ? ['/etc', '/tmp', '/var/log', '/etc/passwd', '/etc/ssh/sshd_config'].map((path) => prefix.split(' ')[0] + ' ' + path)
-        : ['apt', 'apt-cache', 'apt-mark', 'cat', 'cd', 'chgrp', 'chmod', 'chown', 'clear', 'curl', 'dig', 'dpkg', 'dpkg-query',
-          'detectctl', 'dnf', 'edit', 'exercisectl', 'exit', 'find', 'grep', 'groups', 'help', 'hostname', 'id', 'ip', 'journalctl', 'ls', 'nmap', 'passwd',
-          'patchctl', 'ping', 'portalctl', 'pwd', 'reboot', 'recovery', 'rpm', 'shopctl', 'shutdown', 'ssh', 'uname',
-          'resolverctl', 'ss', 'sshd', 'sshctl', 'stat', 'sudo', 'systemctl', 'ufw', 'usermod', 'whoami'];
+        : commandNames ?? [];
       const matches = options.filter((option) => option.startsWith(prefix) && option !== prefix);
       if (matches.length) {
         event.preventDefault();
@@ -129,6 +143,9 @@ function Terminal({ id, hostName, terminal, entries, durable, available, offline
     historyIndex.current = index < entries.length ? index : null;
     setCommand(entries[index]?.command ?? draft.current);
   }
+
+  if (editor) return <VirtualNano key={editor.id} roundId={roundId} editor={editor} reply={editorStatus} available={available} busy={busy}
+    save={(editorId, text) => run('nano', { id: editorId, text })} close={() => setEditor(undefined)} />;
 
   return (
     <section aria-label="Virtual terminal" className="terminal">
@@ -258,8 +275,12 @@ function Availability({ view }: { view: SimulationSnapshot }) {
   );
 }
 
-function Timeline({ view, inspect, throughMoment = Infinity }: {
-  view: SimulationSnapshot; inspect?: (id: string) => void; throughMoment?: number;
+function containsReference(message: string, reference: string) {
+  return !reference || (message.match(/\b(?:SHOP|SSH)-\d+\b/g)?.includes(reference) ?? false);
+}
+
+function Timeline({ view, inspect, throughMoment = Infinity, reference = '' }: {
+  view: SimulationSnapshot; inspect?: (id: string) => void; throughMoment?: number; reference?: string;
 }) {
   const heading = useId();
   const [filter, setFilter] = useState('all');
@@ -290,6 +311,7 @@ function Timeline({ view, inspect, throughMoment = Infinity }: {
     (unit === 'all' || unit === source) && (severity === 'all' || severity === level) &&
     at >= earliest && at <= latest && at <= throughMoment &&
     (period === 'all' || (period === 'preparation' ? at < attackStartedAt : at >= attackStartedAt)) &&
+    containsReference(message, reference) &&
     [deviceId, source, message, level].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const feeds = view.devices.filter(({ forwarding }) => forwarding !== undefined);
   return (
@@ -365,11 +387,12 @@ function Timeline({ view, inspect, throughMoment = Infinity }: {
   );
 }
 
-function DetectionAlerts({ alerts, openConsole, operations, focusAlert, investigate }: {
+function DetectionAlerts({ alerts, openConsole, operations, focusAlert, investigate, reference = '' }: {
   alerts: NonNullable<SimulationSnapshot['detectionAlerts']>;
   openConsole: (deviceId: string) => void;
   operations?: SimulationSnapshot['teamOperations'];
   focusAlert?: number;
+  reference?: string;
   investigate: (link: InvestigationLink) => void;
 }) {
   const heading = useId();
@@ -389,8 +412,10 @@ function DetectionAlerts({ alerts, openConsole, operations, focusAlert, investig
   }, [focusAlert, status, severity]);
   const visible = alerts.filter((alert) =>
     (status === 'all' || alert.acknowledged === (status === 'acknowledged')) &&
-    (severity === 'all' || alert.severity === severity));
-  const names = { 'customer-failure': 'Customer workflow failure', 'service-outages': 'Correlated service outages' };
+    (severity === 'all' || alert.severity === severity) &&
+    (!reference || alert.evidence.some(({ message }) => containsReference(message, reference))));
+  const names = { 'customer-failure': 'Customer workflow failure', 'service-outages': 'Correlated service outages',
+    'restricted-session': 'Restricted virtual session', 'traffic-failure': 'Virtual connection failure' };
   return <section className="panel" aria-labelledby={heading}>
     <div className="monitoring-header"><h2 id={heading}>Detection alerts</h2>
       <button type="button" className="secondary" onClick={() => openConsole('soc-01')}>Open collector console</button>
@@ -435,6 +460,89 @@ const scoreCategories = {
   prevention: 'Prevention', remediation: 'Remediation',
 };
 
+const trafficTypes = [['dns', 'DNS'], ['http', 'HTTP'], ['ssh', 'SSH'], ['auth', 'Directory authentication'],
+  ['database', 'Database'], ['inventory', 'Inventory'], ['mail', 'Mail'], ['icmp', 'ICMP'], ['repository', 'Repository']];
+
+function ProtocolDetails({ details }: { details: NonNullable<NonNullable<SimulationSnapshot['monitoredTraffic']>[number]['details']> }) {
+  if (details.kind === 'dns') return <span>{details.type} {details.name} · {details.response}
+    {details.answer && ` · ${details.answer} · TTL ${details.ttl}s`}</span>;
+  if (details.kind === 'http') return <span>{details.method} {details.host}{details.path}{details.response && ` · ${details.response}`}</span>;
+  return <span>{details.operation}</span>;
+}
+
+function TrafficMonitoring({ flows, devices, now, reference, selectReference }: {
+  flows: NonNullable<SimulationSnapshot['monitoredTraffic']>; devices: SimulationSnapshot['devices']; now: number;
+  reference: string; selectReference: (value: string) => void;
+}) {
+  const [filter, setFilter] = useState('all');
+  const [sensor, setSensor] = useState('all');
+  const [device, setDevice] = useState('all');
+  const [service, setService] = useState('all');
+  const [transport, setTransport] = useState('all');
+  const [windowMs, setWindowMs] = useState(0);
+  const filterId = useId();
+  const sensors = devices.filter(({ trafficSensor }) => trafficSensor !== undefined);
+  const services = Array.from(new Set(flows.map(({ service }) => service).filter((unit): unit is string => !!unit))).sort();
+  const visible = [...flows].reverse().filter(({ at, application, status, sensor: source, correlation, sourceDevice,
+    destinationDevice, service: unit, transport: protocol }) =>
+    (sensor === 'all' || sensor === source) &&
+    (device === 'all' || device === sourceDevice || device === destinationDevice) &&
+    (service === 'all' || service === unit) && (transport === 'all' || transport === protocol) &&
+    (!reference || correlation === reference) && (!windowMs || at >= now - windowMs) &&
+    (filter === 'all' || (filter === 'failures' ? status !== 'completed' : filter === application)));
+  return <section className="workspace-card traffic-monitor">
+    <h2>Collected network traffic</h2>
+    <label htmlFor={filterId}>Traffic type</label>{' '}
+    <select id={filterId} value={filter} onChange={(event) => setFilter(event.target.value)}>
+      <option value="all">All connections</option>
+      {trafficTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      <option value="failures">Connection failures</option>
+    </select>
+    <label className="monitoring-search">Sensor{' '}
+      <select value={sensor} onChange={(event) => setSensor(event.target.value)}>
+        <option value="all">All sensors</option>
+        {sensors.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select>
+    </label>
+    <div className="score-filters">
+      <label>Traffic time<select value={windowMs} onChange={(event) => setWindowMs(Number(event.target.value))}>
+        <option value={0}>All retained traffic</option><option value={30_000}>Last 30 seconds</option>
+        <option value={120_000}>Last 2 minutes</option><option value={300_000}>Last 5 minutes</option>
+      </select></label>
+      <label>Traffic device<select value={device} onChange={(event) => setDevice(event.target.value)}>
+        <option value="all">All endpoints</option><option value="client">Synthetic customer</option>
+        {devices.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select></label>
+      <label>Traffic service<select value={service} onChange={(event) => setService(event.target.value)}>
+        <option value="all">All services</option>
+        {services.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
+      </select></label>
+      <label>Transport<select value={transport} onChange={(event) => setTransport(event.target.value)}>
+        <option value="all">All transports</option><option value="tcp">TCP</option><option value="udp">UDP</option><option value="icmp">ICMP</option>
+      </select></label>
+    </div>
+    {sensors.length > 0 && <ul className="forwarding-status" aria-label="Traffic sensor health">
+      {sensors.map(({ id, name, trafficSensor }) => <li key={id}>{name} · {trafficSensor}</li>)}
+    </ul>}
+    {!visible.length ? <p>No matching traffic received.</p> : <ul className="collected-traffic">
+      {visible.map(({ at, sensor, interface: iface, direction, source, sourcePort, destination, destinationPort,
+        application, status, transport, encrypted, packets, bytes, correlation, sshAuthentication, pattern, details, service: unit, elapsedMs,
+        policyDenied }, index) =>
+        <li key={index}>
+          <span>{new Date(at).toLocaleTimeString()} · {sensor}/{iface} · {direction}</span>
+          <code>{source}{sourcePort ? `:${sourcePort}` : ''} → {destination}{destinationPort ? `:${destinationPort}` : ''}</code>
+          <span>{application.toUpperCase()} · {transport.toUpperCase()} · {status}{encrypted && ' · encrypted'} · {packets} pkt · {bytes} B</span>
+          {(unit || elapsedMs) && <span>{[unit, elapsedMs && `${elapsedMs} ms`].filter(Boolean).join(' · ')}</span>}
+          {details && <ProtocolDetails details={details} />}
+          {correlation && <span><button className="event-device" type="button" onClick={() => selectReference(correlation)}>{correlation}</button>
+            {sshAuthentication && ` · Authentication ${sshAuthentication}`}</span>}
+          {pattern && <span>{pattern}</span>}
+          {policyDenied && <span>Blocked by virtual network policy</span>}
+        </li>)}
+    </ul>}
+  </section>;
+}
+
 function Scoring({ view, historical }: { view: SimulationSnapshot; historical: boolean }) {
   const heading = useId();
   const [category, setCategory] = useState('all');
@@ -445,11 +553,14 @@ function Scoring({ view, historical }: { view: SimulationSnapshot; historical: b
     (team === 'all' || team === entry.team));
   return <section className="panel" aria-labelledby={heading}>
     <h2 id={heading}>Score history</h2>
-    {!historical && (view.role === 'blue' || view.debrief) && <p className="hint">
+    {view.competitionVersion === 10 && <p className="hint">Points track round activity. The debrief reports the Competition v10 outcome.</p>}
+    {view.competitionVersion !== 10 && !historical && (view.role === 'blue' || view.debrief) && <p className="hint">
       Availability is worth up to 60 points based on cumulative reachability during Attack. Blue-caused downtime can subtract up to 15 points.
       Verified prevention and recovery awards are disclosed at match end.
     </p>}
-    {!historical && (view.role === 'red' || view.debrief) && <p className="hint">Each completed objective earns 30 points once.</p>}
+    {view.competitionVersion !== 10 && !historical && (view.role === 'red' || view.debrief) && <p className="hint">{view.objectiveTarget
+      ? 'The review awards 30 points once. The round result depends on completed objectives.'
+      : 'Each completed objective earns 30 points once.'}</p>}
     <div className="score-filters">
       <label>Category<select value={category} onChange={(event) => setCategory(event.target.value)}>
         <option value="all">All categories</option>
@@ -497,6 +608,50 @@ function HistoryChart({ title, unit, data, minimum, maximum, startAt, endAt }: {
       </div>
     </details>
   </figure>;
+}
+
+function CompetitionOutcome({ view, result }: {
+  view: SimulationSnapshot;
+  result: NonNullable<NonNullable<SimulationSnapshot['debrief']>['competition10']>;
+}) {
+  const clock = (at: number) => new Date(at).toLocaleTimeString();
+  const winner = view.debrief?.winner;
+  return <section className="panel" aria-label="Competition v10 adjudication">
+    <h2>Competition v10 adjudication</h2>
+    <p>{winner === 'red' ? 'Red completed session continuity and met its objective target.' :
+      winner === 'blue' ? 'Blue denied new restricted admission, cleared active restricted access, and maintained essential services.' :
+      'Red fell short of its objective target. Blue fell short of its security or business availability requirements.'}</p>
+    <ul>
+      <li>Red objectives {view.objectives?.filter(({ outcome }) => outcome === 'completed').length ?? 0} of {view.objectiveTarget} completed</li>
+      <li>Blue prevention {result.preventionSucceeded ? `verified at ${clock(result.preventionAt!)}` : 'incomplete at deadline'}</li>
+      <li>Blue containment {result.containmentSucceeded ? `verified, with a session closure at ${clock(result.containmentAt!)}` : 'no verified final containment'}</li>
+      <li>Restricted access at deadline {result.activeAccessAtDeadline ? 'active' : 'clear'}</li>
+      <li>Essential business availability {result.operationsSucceeded ? 'maintained' : 'interrupted'}</li>
+    </ul>
+    {result.outages.length > 0 && <>
+      <h3>Service interruptions</h3>
+      <ul>{result.outages.map((outage) => {
+        const service = view.requiredServices.find(({ id }) => id === outage.id);
+        const downtime = service ? service.observedMs - service.availableMs : 0;
+        return <li key={outage.id}>{service?.name ?? outage.id} · {outage.interruptions} interruptions ·
+          {' '}{(downtime / 1000).toFixed(3)} s downtime · first unavailable {clock(outage.firstFailureAt)}
+          {outage.lastRecoveryAt !== undefined && ` · last recovered ${clock(outage.lastRecoveryAt)}`}
+          {service && !service.available && ' · unavailable at deadline'}</li>;
+      })}</ul>
+    </>}
+    <h3>Playtest evidence</h3>
+    <ul>
+      {([
+        ['First Red discovery', view.portalMetrics?.firstDiscoveryAt],
+        ['First restricted access', view.portalMetrics?.firstAccessAt],
+        ['Session continuity', result.continuityAt],
+        ['Restricted workflow inspection', result.inspectionAt],
+        ['Restricted review', view.portalMetrics?.completedAt],
+      ] as const).map(([name, at]) => at !== undefined && <li key={name}>{name} at {clock(at)}</li>)}
+      <li>Restricted paths used {result.routesUsed.length}</li>
+      <li>Help lookups · Red {result.helpUses.red} · Blue {result.helpUses.blue}</li>
+    </ul>
+  </section>;
 }
 
 function DebriefCharts({ view }: { view: SimulationSnapshot }) {
@@ -665,18 +820,30 @@ function Objectives({ view, elapsed, busy, available, act }: {
   return (
     <section className="panel" aria-labelledby={heading}>
       <h2 id={heading}>{ended ? 'Objective outcomes' : 'Exercise objectives'}</h2>
+      {view.objectiveTarget && <p className="hint">
+        {view.objectives?.filter(({ outcome }) => outcome === 'completed').length ?? 0} of {view.objectiveTarget}
+        {' '}required objectives completed. The result is decided at the match deadline.
+      </p>}
+      {view.competitionVersion === 10 && !ended && <p className="hint">Session continuity is required. Completed objectives remain credited through the deadline.</p>}
       {view.objectiveNotice && <p className="message" role="status">{view.objectiveNotice}</p>}
       {view.phase === 'preparation' && <p className="hint">{view.operational && view.scenario.startsWith('Small Business Portal')
         ? 'Virtual remote access opens in Attack.' : 'Exercise events unlock in Attack.'}</p>}
+      {view.portalProgress && view.guidance && <ul className="guidance">
+        <li data-complete={view.portalProgress.discovered}>Public host discovered</li>
+        <li data-complete={view.portalProgress.investigated}>Public service investigated</li>
+        <li data-complete={view.portalProgress.accessed}>Restricted session active in your workspace</li>
+        <li data-complete={view.portalProgress.verified}>Team review access verified</li>
+      </ul>}
       <ul className="objectives">
-        {view.objectives?.map(({ id, title, description, outcome, resolvesAt }) => (
+        {view.objectives?.map(({ id, title, description, outcome, resolvesAt, interruptions }) => (
           <li key={id}>
             <h3>{title}</h3>
             {!ended && <p>{description}</p>}
             {!ended && view.assignedObjective === id && outcome === 'available' && <strong className="objective-state">Assigned objective</strong>}
             <span className="objective-state">{ended && outcome === 'available' ? 'Unused' : outcomeNames[outcome]}
               {resolvesAt !== undefined && ' · ' + formatCountdown(resolvesAt - view.serverNow - elapsed)}</span>
-            {!view.operational && !ended && outcome === 'available' && (
+            {ended && !!interruptions && <p className="hint">Interrupted verification windows {interruptions}</p>}
+            {!view.operational && !ended && outcome === 'available' && id !== 'session-continuity' && id !== 'workflow-verification' && (
               <button type="button" className="secondary" disabled={!available || busy || view.phase !== 'attack'}
                 onClick={() => act({ kind: 'incident', incidentId: id })}>Simulate {title.toLowerCase()}</button>
             )}
@@ -695,6 +862,8 @@ export function GameWorkspace({ view, lobby, connected, historical = false, open
   const [section, setSection] = useState('Overview');
   const [investigationLink, setInvestigationLink] = useState<InvestigationLink>();
   const [focusAlert, setFocusAlert] = useState<number>();
+  const [referenceInput, setReferenceInput] = useState('');
+  const reference = referenceInput.trim().toUpperCase();
   const [consoleId, setConsoleId] = useState<string>();
   const [newConsoleId, setNewConsoleId] = useState<string>();
   const [focusCommand, setFocusCommand] = useState(true);
@@ -797,10 +966,16 @@ export function GameWorkspace({ view, lobby, connected, historical = false, open
           {(view.score || debrief) && <div className="match-strip">
             {view.score?.blue !== undefined && <div><span>Blue score</span><strong>{view.score.blue}</strong></div>}
             {view.score?.red !== undefined && <div><span>Red score</span><strong>{view.score.red}</strong></div>}
-            {debrief && <div><span>Outcome</span><strong>{debrief.winner === 'tie' ? 'Tie' : `${roleNames[debrief.winner]} wins`}</strong></div>}
+            {debrief && <div><span>Outcome</span><strong>{debrief.winner === 'contested' ? 'Contested' :
+              debrief.winner === 'tie' ? 'Tie' : `${roleNames[debrief.winner]} wins`}</strong></div>}
           </div>}
           {view.alert && <p className="message" role="status">{view.alert}</p>}
-          {debrief && <p className="score-detail">
+          {!debrief && view.competitionVersion === 10 && view.role === 'blue' && activeSection === 'Overview' &&
+            <p className="hint">Close the restricted admission paths, end any active restricted sessions, and keep essential business services available through Attack.</p>}
+          {debrief?.competition10 && activeSection === 'Match Results' && <CompetitionOutcome view={view} result={debrief.competition10} />}
+          {debrief && !debrief.competition10 && <p className="score-detail">
+            {view.objectiveTarget ? `Red needed ${view.objectiveTarget} verified objectives to win. ` :
+              view.portalMetrics?.routesHardened !== undefined && 'The review objective determines the winner. '}
             Blue earned {debrief.availabilityPoints} availability points and {debrief.recoveryPoints} recovery points.
             {view.operational && ` Blue earned ${debrief.preventionPoints} prevention points.`}
             {!!debrief.disruptionPoints && ` Blue lost ${debrief.disruptionPoints} points to self-inflicted downtime.`}
@@ -812,6 +987,7 @@ export function GameWorkspace({ view, lobby, connected, historical = false, open
               legacyNotes={!!view.teamNotes?.length && <TeamNotes view={view} lobby={lobby} available={available} legacy />}
               openEvidence={(item) => {
                 if (view.role === 'blue' && (item.kind === 'event' || item.kind === 'alert')) {
+                  setReferenceInput('');
                   setFocusAlert(item.alertId);
                   setSection('Monitoring');
                 } else if (item.deviceId && view.devices.some(({ id }) => id === item.deviceId)) {
@@ -824,10 +1000,24 @@ export function GameWorkspace({ view, lobby, connected, historical = false, open
           {!debrief && (
             <div className="workspace-stack" hidden={activeSection !== 'Overview'}>
               <Availability view={view} />
+              {!!view.observedTraffic?.length && <section className="workspace-card">
+                <h2>Private traffic evidence</h2>
+                <ul className="collected-traffic">
+                  {[...view.observedTraffic].reverse().map(({ at, source, destination, destinationPort, transport, application, status, details }, index) =>
+                    <li key={index}>
+                      <span>{new Date(at).toLocaleTimeString()} · {application.toUpperCase()} · {transport.toUpperCase()} · {status}</span>
+                      <code>{source} → {destination}{destinationPort ? `:${destinationPort}` : ''}</code>
+                      {details && <ProtocolDetails details={details} />}
+                    </li>)}
+                </ul>
+              </section>}
               {view.operational && <MatchIntroduction role={view.role} />}
               {view.operational && view.role === 'red' && <section className="panel">
                 <h2>Workstation brief</h2>
-                {view.scenario === 'Corporate Enterprise' ? <>
+                {view.portalProgress ? <>
+                  <p>Start with the brief in your workstation’s home directory. Compare the public service response with the endpoints you can observe.</p>
+                  <p>Use the virtual terminal’s help to look up commands as you investigate.</p>
+                </> : view.scenario === 'Corporate Enterprise' ? <>
                   <p>Exercise services: <code>portal.siege.test</code> and <code>intranet.siege.test</code>.</p>
                   <p>Observe a service from the workstation before requesting an exercise. See <code>help exercisectl</code>.</p>
                 </> : view.scenario === 'E-commerce Infrastructure' ? <>
@@ -878,12 +1068,14 @@ export function GameWorkspace({ view, lobby, connected, historical = false, open
               const contextDevice = view.devices.find(({ id }) => id === (host.terminal.host ?? host.deviceId));
               const offline = contextDevice?.status === 'offline';
               return <div key={host.id} hidden={activeConsole?.id !== host.id}>
-                <Terminal id={host.id} hostName={host.name} terminal={host.terminal} entries={host.entries}
+                <Terminal id={host.id} hostName={host.name} terminal={host.terminal} entries={host.entries} commandNames={view.terminalCommands}
                   durable={!!view.terminalSessions} available={available && !offline}
                   offline={offline} busy={lobby.busy} visible={activeSection === 'Terminal' && activeConsole?.id === host.id}
-                  focusCommand={focusCommand} run={(command) => lobby.simulate({
+                  roundId={view.matchId} editorReply={lobby.editorReply?.tab === host.id ? lobby.editorReply.result : undefined}
+                  clearEditorReply={lobby.clearEditorReply} focusCommand={focusCommand} run={(command, editorSave) => lobby.simulate({
                     kind: 'terminal', deviceId: host.deviceId, command,
                     ...(host.id !== host.deviceId && { sessionId: host.id }),
+                    ...(editorSave && { editorSave }),
                   })} />
               </div>;
             })}
@@ -899,17 +1091,40 @@ export function GameWorkspace({ view, lobby, connected, historical = false, open
           </div>}
           {!debrief && view.role === 'blue' && <div hidden={activeSection !== 'Monitoring'}>
             <div className="workspace-stack">
+              {view.monitoredTraffic && <>
+                <label className="monitoring-search">Correlation reference
+                  <input type="search" placeholder="SHOP-1 or SSH-1" value={referenceInput} onChange={(event) => setReferenceInput(event.target.value)} />
+                </label>
+                <TrafficMonitoring flows={view.monitoredTraffic} devices={view.devices} now={view.serverNow}
+                  reference={reference} selectReference={setReferenceInput} />
+              </>}
               {view.detectionAlerts && <DetectionAlerts alerts={view.detectionAlerts} operations={view.teamOperations} focusAlert={activeSection === 'Monitoring' ? focusAlert : undefined}
+                reference={reference}
                 investigate={(link) => { setInvestigationLink(link); setSection('Team Operations'); }} openConsole={(deviceId) => {
                 const console = consoleFor(deviceId);
                 if (console) openDeviceTerminal(console, deviceId);
               }} />}
-              <Timeline view={view} inspect={inspect} />
+              <Timeline view={view} inspect={inspect} reference={reference} />
             </div>
           </div>}
           {debrief && activeSection === 'Replay' && <EventReplay view={view} />}
           {debrief && activeSection === 'Match Results' && <div className="workspace-stack">
             <Availability view={view} />
+            {view.portalMetrics && <section className="panel">
+              <h2>Review access</h2>
+              <p>Verified access duration {formatCountdown(view.portalMetrics.impactMs)}.</p>
+              {view.portalMetrics.routesHardened !== undefined &&
+                <p>Review routes remediated at the deadline {view.portalMetrics.routesHardened} of 2.</p>}
+              {view.portalMetrics.identity && <p>
+                Identity handovers {view.portalMetrics.identity.sessions} of {view.portalMetrics.identity.attempts} attempted.
+                {' '}Permission denials {view.portalMetrics.identity.denials}.
+                {' '}Service authorization recoveries {view.portalMetrics.identity.serviceRecoveries}.
+              </p>}
+              {view.portalMetrics.firstDetectionAt !== undefined && view.portalMetrics.firstAccessAt !== undefined &&
+                <p>First collector alert {formatCountdown(view.portalMetrics.firstDetectionAt - view.portalMetrics.firstAccessAt)} after first access.</p>}
+              {view.portalMetrics.firstContainmentAt !== undefined && view.portalMetrics.firstVerificationAt !== undefined &&
+                <p>Verified access ended {formatCountdown(view.portalMetrics.firstContainmentAt - view.portalMetrics.firstVerificationAt)} after first verification.</p>}
+            </section>}
             {view.availabilityHistory && <DebriefCharts view={view} />}
             {view.objectives && <Objectives view={view} elapsed={elapsed} busy={lobby.busy} available={available} act={lobby.simulate} />}
             <Timeline view={view} />

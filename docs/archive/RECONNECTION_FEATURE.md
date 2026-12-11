@@ -1,3 +1,5 @@
+> Historical milestone record. See the [current architecture](../../ARCHITECTURE.md) and [task list](../../TASKS.md) for the current state.
+
 # Secure Player Reconnection Feature
 
 This document describes the implementation of secure player reconnection functionality in Network Siege.

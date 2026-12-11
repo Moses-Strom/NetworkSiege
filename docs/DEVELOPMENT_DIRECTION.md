@@ -14,7 +14,7 @@ Commands, logs, timestamps, users, files, processes, interfaces, and service sta
 
 ## Settled decisions
 
-These user-approved refinements take precedence where the older design document differs; they are not yet implemented.
+These user-approved refinements take precedence where the older design document differs. See [TASKS.md](../TASKS.md) for implementation status.
 
 - One active match per player; switching requires explicit leave.
 - A verified reconnect replaces the previous socket without duplicating the player.
@@ -23,7 +23,7 @@ These user-approved refinements take precedence where the older design document 
 - Defense may block every attack path. Replace an objective only after the server verifies exhaustion under GAME_DESIGN.md's attempt rules; never reset the match timer or undo defenses.
 - Prefer understated, accessible status/warning presentation over the older design's optional flashing/animated warning examples.
 
-## Ordered delivery
+## Original delivery sequence
 
 1. Runnable foundation: explicit backend startup with no listener on import; correct frontend entry selection.
 2. Consistent protocol: consolidate join handlers, validate Socket.IO payloads, and centralize authorization.
@@ -72,6 +72,42 @@ Store tasks, investigations, editable notes and shared discoveries under the sim
 Resolve evidence against the author's authorized virtual observations, monitored events, alerts and existing team records. Capture server-owned evidence at link time so it survives journal retention. Sharing an observation never changes device access. Keep workflow transitions out of scoring and detection. Store finalized records and bounded workflow history in the archive under the starting roster's team authorization.
 
 Implement and check the shared schema and backend mutation path first. Verify invalid evidence, stale edits, retry deduplication and role isolation with simultaneous Socket.IO clients. Then wire the operations workspace, monitoring and archive views and verify reconnect, restart and rematch.
+
+## Alpha 0.9B integrated access
+
+Reuse the restricted session lifecycle, per-player observations, virtual permission checks, and forwarding rules. Define publications, account trust, required services, review data, and timing per scenario. Keep host and route details server-owned. Version the new rules in the room configuration before starting a round. Preserve the scenario and scoring versions already recorded by active or archived rounds.
+
+Use the review hold to decide the round. Track uptime, prevention, maintenance, detection, and containment independently for playtesting. Check access and review permission against current virtual state, and recognize stabilized protection without requiring a Red attempt. [Integrated review objectives](OPERATIONAL_SCENARIO.md#integrated-review-objectives)
+
+## Alpha 0.10 traffic and guidance
+
+Use the terminal dispatch definitions for syntax and autocomplete. Build contextual help from the existing player guidance state. Trace only operations that execute, including customer visits, DNS and service dependencies, terminal connections, and forwarding. Keep projection and uptime evaluation free of traffic side effects. Use virtual routing and firewall decisions to locate observations on each path. Keep captures finite and scoped to the current virtual console.
+
+Use active audit services and their collector paths to qualify central observations. Enable traffic failure alerts through the existing detection console. Keep the captured flow window independent from the collected records and scoring evidence. Version the traffic checkpoint independently of Competition v8. [Scenario behavior](OPERATIONAL_SCENARIO.md#alpha-010-traffic-and-guidance)
+
+## Alpha 0.11 managed SSH checkpoint
+
+Use an independent rules marker for managed SSH. Restore rounds using their saved configuration and the original policy. Keep the simulation clock authoritative for certificate validity and session expiry. Treat admission, account state, transport availability, and explicit termination as separate decisions. Use the ordinary SSH journal for policy and session evidence, with the same forwarding path as other host events. [Managed SSH administration](OPERATIONAL_SCENARIO.md#managed-ssh-administration)
+
+## Alpha 0.11B identity progression
+
+The Alpha 0.11 command dispatcher limits managed credentials to Blue and the SSH evaluator binds them to the local operator. Restricted Red sessions use publication grants and can verify the Competition v8 review, but cannot authenticate onward. Filesystem checks use the effective virtual user and primary group. The room owns console access and packet visibility, while the network owns service reachability, directory dependencies and journal forwarding. Room checkpoints restore accounts, access evidence and shells before projecting state to players.
+
+Version new rounds independently of scoring. Extend filesystem group checks and managed SSH admission for scenario-defined virtual accounts. A restricted session can read a handover through normal filesystem checks. The server checks that session's evidence, current resource access, service dependencies, transport and target trust before admitting the next identity. Retain the original connection in the session state for ongoing reachability checks. Trust changes gate new logins. Account lock, transport loss and explicit disconnect close existing sessions.
+
+Implement the fixtures and authorization in the simulation modules, rule selection in the room configuration, and terminal help in the command reference. Verify that guessed handovers, stale permissions, revoked trust and blocked routes deny admission. Verify that correct hardening preserves required service access and that the new restricted identity can verify the existing objective. Exercise durable sessions and privacy through real room clients.
+
+## Alpha 0.12 staged objectives
+
+In the previous integrated rules, direct admission needed a public service report and a matching SSH endpoint observation. The optional handover used the current session's file evidence and target trust. Both approaches led to the same review read, and the review hold alone decided the round. The v9 evaluator keeps those admission checks and reuses the existing shell, service, and transaction state to verify other outcomes.
+
+Preserve saved Competition v8 semantics through the absence of the staged objective marker. Competition v9 used marker 1. Reuse existing publication access, SSH, service observations, customer transactions and required-service checks. Keep objective definitions on the server and preserve ordinary unit and SSH evidence through the existing collection policy. Evaluate role-filtered state and archived results from the same absolute match clock.
+
+Initial balance uses two of three objectives on Beginner and Intermediate and all three on Advanced. Both new objectives use a 20-second verification window. Use human playtests to measure route choice, difficulty and service tradeoffs before changing those rules. [Scenario rules and playtest plan](OPERATIONAL_SCENARIO.md#alpha-012-staged-objectives)
+
+## Alpha 0.14B outcome integrity
+
+Use marker 2 for new standard rounds. Keep v8 and v9 checkpoints and archive adjudication versioned. Evaluate verified Red objectives independently from Blue admission prevention, session containment and essential service health. Record active access before deadline cleanup, track service transitions from Attack start and expose the new evidence after the match. [Competition v10 rules](OPERATIONAL_SCENARIO.md#competition-v10)
 
 ## Development workflow
 

@@ -49,6 +49,12 @@ function historicalRoster(players: Iterable<LobbyPlayer>): HistoricalPlayer[] {
   return [...players].flatMap(({ id, name, role }) => role ? [{ id, name, role }] : []);
 }
 
+function withDefaultAccessRules(config: MatchConfig): MatchConfig {
+  if (config.accessRules === 1 || config.ruleset === 'classic' || config.maintenanceProfile ||
+      config.scenario === 'portal-access-v1' || config.difficulty === 'normal' || config.difficulty === 'hard') return config;
+  return MatchConfigSchema.parse({ ...config, accessRules: 2, trafficRules: 1, sshTrustRules: 1, identityRules: 1, objectiveRules: 2 });
+}
+
 const matchRooms = new Map<string, MatchRoom>();
 const simulationTimers = new Map<MatchRoom, ReturnType<typeof setTimeout>>();
 
@@ -158,7 +164,7 @@ export class MatchManager {
       players: new Map(),
       ownerPlayerId,
       phase: 'lobby',
-      config: Object.freeze(MatchConfigSchema.parse(config))
+      config: Object.freeze(withDefaultAccessRules(MatchConfigSchema.parse(config)))
     };
     this.persist(roomId, room);
     matchRooms.set(roomId, room);
@@ -259,7 +265,7 @@ export class MatchManager {
     const config = MatchConfigSchema.safeParse({ ...room.config, preparationSeconds: undefined, ...settings });
     if (!config.success) throw new RequestError(config.error.issues[0].message);
     this.clearSimulationTimer(room);
-    room.config = Object.freeze(config.data);
+    room.config = Object.freeze(withDefaultAccessRules(config.data));
     room.round = { id: randomUUID(), requiresMatchId: true, rosterSource: 'start', participants: [] };
     room.simulation = undefined;
     room.archive = undefined;
@@ -286,11 +292,15 @@ export class MatchManager {
         (member.role === null || !member.isReady || !this.authorizedConnection(member)))) {
       throw new RequestError('All players must select a team, be connected and be ready');
     }
-    const { durationMinutes, difficulty, ruleset, seed, preparationSeconds, maintenanceProfile, scenario } = room.config;
+    room.config = Object.freeze(withDefaultAccessRules(room.config));
+    const { durationMinutes, difficulty, ruleset, seed, preparationSeconds, maintenanceProfile, scenario,
+      accessRules, trafficRules, sshTrustRules, identityRules, objectiveRules } = room.config;
     const operational = ruleset !== 'classic';
-    const dualHomed = !scenario && operational && (difficulty === 'beginner' || difficulty === 'intermediate');
+    const dualHomed = (!scenario || scenario === 'portal-access-v1') && operational &&
+      (difficulty === 'beginner' || difficulty === 'intermediate');
     room.simulation = new SimulationMatch(this.now(), durationMinutes, difficulty, operational, seed, preparationSeconds,
-      true, dualHomed, operational, maintenanceProfile === 'kernel', scenario === 'corporate-enterprise', scenario === 'e-commerce');
+      true, dualHomed, operational, maintenanceProfile === 'kernel', scenario === 'corporate-enterprise', scenario === 'e-commerce',
+      scenario === 'portal-access-v1', accessRules === 2, trafficRules === 1, sshTrustRules === 1, identityRules === 1, objectiveRules);
     room.round = { id: room.round?.id ?? randomUUID(), requiresMatchId: room.round?.requiresMatchId ?? false,
       rosterSource: 'start', participants: historicalRoster(players) };
     room.phase = room.simulation.phase;
@@ -411,14 +421,21 @@ export class MatchManager {
   private persist(roomId: string, room: MatchRoom) {
     if (!this.storage) return;
     const simulation = room.simulation?.snapshot() ?? null;
+    const traffic = room.simulation?.network.traffic?.snapshot();
     const snapshot = {
       version: 2, config: room.config, phase: room.phase, players: [...room.players.values()],
       simulation, round: room.round,
     };
     // With identical topology, objectives and phase, a later clock/uptime sample
-    // can be replayed from the prior checkpoint. Serialize once for no-op reads.
+    // and deterministic background flows can be replayed from the prior checkpoint.
     const state = JSON.stringify(snapshot, function (key, value: unknown) {
-      if (this === simulation && (key === 'now' || key === 'availability')) return undefined;
+      if (this === simulation) {
+        if (key === 'now' || key === 'availability') return undefined;
+        if (key === 'traffic' && traffic) {
+          const { playerFlows, metrics: { redCaptures, blueCaptures } } = traffic;
+          return { playerFlows, redCaptures, blueCaptures };
+        }
+      }
       return value;
     });
     const fingerprint = createHash('sha256').update(room.ownerPlayerId).update(state).digest('hex');

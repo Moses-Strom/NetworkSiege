@@ -1,6 +1,6 @@
 # Network Siege — Session Handoff Template
 
-Copy this format into `docs/ai-session/CURRENT_HANDOFF.md` at the end of each bounded task. Update existing content rather than blindly appending unbounded session history.
+Use this template as reference when authorized to update the [current handoff](../../CURRENT_HANDOFF.md).
 
 - **Session/area:**
 - **Exact task ID:**

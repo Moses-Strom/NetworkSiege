@@ -203,3 +203,55 @@
 .ops-conflict dd { white-space: pre-wrap; }
 .ops-conflict button { margin: 4px; }
 .operations :focus-visible { outline: 2px solid #a7c4ff; outline-offset: 2px; }
+.collected-traffic {
+  padding: 0;
+  margin: 0.75rem 0 0;
+  max-height: 24rem;
+  overflow: auto;
+  list-style: none;
+}
+
+.collected-traffic li {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.45rem 0;
+  overflow-wrap: anywhere;
+}
+.virtual-nano {
+  display: grid;
+  gap: .6rem;
+  min-width: 0;
+  padding: .8rem;
+  border: 1px solid #46515d;
+  border-radius: 4px;
+  color: #e7edf4;
+  background: #161c23;
+}
+
+.virtual-nano header, .virtual-nano footer, .virtual-nano .nano-status, .virtual-nano form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+
+.virtual-nano h3 {
+  margin: 0 auto 0 0;
+  overflow-wrap: anywhere;
+}
+
+.virtual-nano textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 16rem;
+  padding: .7rem;
+  resize: vertical;
+  font: 1rem/1.5 'JetBrains Mono', monospace;
+  color: inherit;
+  border: 1px solid #687887;
+  background: #10151b;
+}
+
+.virtual-nano button {
+  min-height: 2.75rem;
+}

@@ -14,6 +14,20 @@ dist/
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+credentials.json
+secrets.json
+testers.json
+invite*.json
+recovery-code*.txt
+recovery-code*.json
+*.used
+*.revoked
 
 # Logs
 *.log
@@ -35,10 +49,16 @@ yarn-error.log*
 *.db-wal
 *.db-shm
 .release/
+/data/
+/backend/data/
+/private-deploy/
+backups/
 
 # Temporary files
 *.tmp
 *.bak
+*.swp
+*.tsbuildinfo
 
 # IDE and operating system
 .DS_Store

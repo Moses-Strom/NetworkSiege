@@ -1,6 +1,6 @@
 # Beta 1.0 RC2 operator and playtest guide
 
-Use separate, disposable databases for LAN and private HTTPS. Keep the server on a trusted local network or approved tailnet, with router port forwarding and Tailscale Funnel disabled. Use test identities and sample text. Keep invitation tokens, recovery codes, private links, and database files out of the evidence record. [Release acceptance matrix](BETA_1_0.md#acceptance-matrix)
+Use separate, disposable databases for LAN and private HTTPS. Keep the server on a trusted local network or approved tailnet, with router port forwarding and Tailscale Funnel disabled. Use test identities and sample text. Keep invitation tokens, recovery codes, private links, and database files out of the evidence record. [Current release gates](BETA_1_0.md#release-gates)
 
 ## Windows trusted LAN
 
@@ -49,7 +49,7 @@ On 25 November 2026 the CLI was installed and Windows reported the Tailscale ser
    ```
 
    Expect a Running Windows service and a `Running` backend state after sign-in. On the approved second device, confirm it is on the intended tailnet. Run `tailscale ping <host-tailnet-name>` if its client supports the CLI. Verify that the tailnet policy allows the approved testers to reach TCP 443. Use HTTPS access itself to verify the grant. [Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli)
-2. Prepare one host and two player invitations for the same room with the existing generator. Add a third seat name such as `teammate` to the generator's list. Use a restricted folder outside the repository and a fresh private database. Use the production build from the LAN setup and run the following from the repository root. Replace the example folder and hostname. Use the exact Serve HTTPS origin with no trailing slash or path. [Invitation generator and private access setup](../README.md#invite-only-private-testing-over-tailscale-serve)
+2. Prepare one host and two player invitations for the same room with the existing generator. Add a third seat name such as `teammate` to the generator's list. Use a restricted folder outside the repository and a fresh private database. Use the production build from the LAN setup and run the following from the repository root. Replace the example folder and hostname. Use the exact Serve HTTPS origin with no trailing slash or path. [Invitation generator and private access setup](PRIVATE_DEPLOYMENT.md#invite-only-private-testing-over-tailscale-serve)
 
    ```powershell
    $privateTrialDir = 'C:\SiegePrivate\RC2'
@@ -102,7 +102,43 @@ Run one full human match per cell and put the session ID into the grid only afte
 | Corporate Enterprise | ☐ | ☐ | ☐ |
 | E-commerce Infrastructure | ☐ | ☐ | ☐ |
 
-The facilitator records objective outcomes, time to detect and recover, service uptime and disruption, match pacing, score breakdown, team handoffs, and relevant archive timestamps. Review objectives that were too easy or hard, strategies with no meaningful response, trivial defenses, unrecoverable mistakes, confusing guidance, misleading terminal replies, and apparent scoring inconsistencies. Recheck repeatable findings before making a balance change. Keep direct player observations and facilitator hypotheses in distinct fields.
+### Setup and roles
+
+1. Record the build, scenario, difficulty, exact seed, round ID, preparation and Attack durations, and both team sizes. Use a disposable host, independent browser profiles, and a fresh room. Confirm the lobby, readiness, scenario title, and clock on both sides. Save the debrief and round ID for analysis.
+2. Assign a facilitator to keep the clock and one observer per side when possible. Observers record private notes and avoid relaying live intelligence. Use player aliases and record Linux familiarity, CCDC experience, and prior exposure to the game or scenario. Include scenario newcomers on both sides and rotate roles across sessions.
+3. Start the matrix with balanced 2v2 matches when possible. Add a 1v1 run and paired 1v2 and 2v1 runs on a fixed seed. In separate repeats, ask Blue to harden proactively while keeping required services available, and ask Red to try an alternative when the first approach closes. Run free play before these comparisons so the instructions do not prime player decisions.
+4. Use each team's standard brief and built-in help. Record the exact wording and timestamp of any facilitator prompt. Run through the original deadline and collect independent player feedback before comparing notes.
+
+### Competition v10 incentive comparisons
+
+After free play, repeat a fixed seed with roles swapped. Record the predicted verdict from each side before opening the debrief.
+
+| Comparison | Evidence to collect |
+| --- | --- |
+| Healthy prevention | Close the restricted admission paths while preserving business operations. Confirm that denied access and uptime yield a Blue win. |
+| Active versus contained session | Revoke the scoped handover credential while a session is active. Compare the deadline result with a repeat in which Blue closes the session and prevents readmission. |
+| Deliberate interruption | Interrupt an essential business dependency during a valid Red session. Check both a successful restricted inspection and a run where Red falls short. Record the verdict, service recovery and whether either side perceived an incentive to cause the outage. |
+| Containment after completion | Contain access after Red meets its target. Check the permanent objective credit and record whether players understand why the verdict and containment can both be valid. |
+| Accidental outage | Remove and restore an essential service permission, or temporarily block legitimate business traffic during Attack. Ask Blue to identify the fault using Monitoring and record the evidence and recovery time. |
+| Deadline without qualifying play | Let both teams fall short and check that the resulting contested debrief explains both teams' status. |
+
+### Observation and measurement
+
+Use seconds from Attack start. Record preparation events as negative offsets. Use `not observed` for events that never occurred and `unknown` for missing evidence. Log each timestamp with the team, action, outcome, and a journal, monitor, archive or observer reference.
+
+| Measure | What to record |
+| --- | --- |
+| Discovery and first access | First observation that supported a decision and first successful restricted virtual login. Record time and whether help or a facilitator prompted it. |
+| Pathway choice | Unique approaches attempted, switch time, reason, and outcome. Count repeated commands on the same path once. |
+| Objectives | Attempts, pending and interrupted windows, completion, expiration, and abandoned objectives. Record time spent stalled and what the team understood about the prerequisite. |
+| Prevention and detection | Blue changes before first admission, effects on legitimate services, first emitted detection, and when Blue recognized it. |
+| Containment and recovery | Time the session or capability closed, repeat verification, time the service returned, and first successful business check. |
+| Business health | Per-service outage start, end, cause, uptime, and scenario evidence such as committed orders and notification delivery. Flag deliberate interruptions. |
+| Command and help usage | Tally commands, denied or unsupported requests, help and manual calls, confusing output, stalls, and usability barriers. Keep observer tallies because console transcripts are bounded. |
+
+### Debrief analysis
+
+Compare the winner and objective count with prevention, detection, containment, recovery, uptime, and business integrity. Review effects of team size, role, seed, experience, and coaching separately. Compare healthy defense and deliberate interruption on the same seed and swap roles before recommending a versioned rule change. Record direct observations, retained evidence gaps, inferred causes, and the next comparison in separate fields.
 
 ### Feedback form
 
@@ -113,6 +149,11 @@ Copy once per player. Use a tester alias or leave it blank.
 - Perceived difficulty on a 1–5 scale, where 1 is very easy, 3 is about right, and 5 is very hard
 - Rate terminal usability, network navigation, guidance, team coordination, monitoring, scoring fairness, pacing, and overall enjoyment from 1 to 5. Use 1 for poor, 3 for adequate, and 5 for excellent. Use N/A for tools or outcomes you could not assess.
 - What worked, what the other team could do about it, and where progress stalled
+- Which finding changed your next decision, what other approach you considered, and what you expected to determine the winner
+- Explain how your team wins in one sentence. Which action prevented or contained access, and which action affected business availability?
+- Did either team have a reason to damage its own objective or service? Describe the action, your predicted verdict and the actual verdict.
+- Which alternative Red path or Blue preventative option did you consider? Did terminal help, Monitoring and the debrief give enough evidence to act or recover? Which rule or command needed clarification?
+- What evidence told you a service or business operation had failed or recovered
 - Frustrating or confusing moments, with the time, action, and expected outcome
 - Bugs with reproduction steps, actual outcome, and redacted evidence
 - Suggested improvements

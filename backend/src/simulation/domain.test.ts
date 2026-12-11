@@ -1,6 +1,7 @@
 import { operator, VirtualFilesystem } from './filesystem';
 import { authentication, dns, external, forwardingConfig, portal, VirtualNetwork } from './network';
-import { interpret, TerminalContext } from './terminal';
+import { interpret, terminalCommandNames, TerminalContext } from './terminal';
+import { terminalOutputLimit } from '../../../shared';
 
 const now = 1_000;
 
@@ -38,6 +39,19 @@ it('rejects files beyond the virtual storage limit and permits writes after remo
   expect(() => fs.create(operator.home, 'extra', operator, now, 'file')).toThrow('Virtual filesystem is full');
   fs.remove(operator.home, 'note0', operator);
   expect(() => fs.create(operator.home, 'extra', operator, now, 'file')).not.toThrow();
+});
+
+it('preserves editor revisions across snapshot decoding and detects same-tick file replacement', () => {
+  const fs = new VirtualFilesystem('web-01', now);
+  const original = fs.openEditor('/', '/etc/hostname', operator).revision;
+  const restored = new VirtualFilesystem('web-01', now);
+  restored.restore(JSON.parse(JSON.stringify(fs.snapshot())));
+  expect(restored.openEditor('/', '/etc/hostname', operator).revision).toBe(original);
+  restored.create('/', '/tmp/draft', operator, now, 'file');
+  const before = restored.openEditor('/', '/tmp/draft', operator).revision;
+  restored.remove('/', '/tmp/draft', operator);
+  restored.create('/', '/tmp/draft', operator, now, 'file');
+  expect(restored.openEditor('/', '/tmp/draft', operator).revision).not.toBe(before);
 });
 
 it('uses policy, service dependencies and DNS independently', () => {
@@ -99,7 +113,26 @@ it('runs the supported literal CLI subset and rejects shell constructs, options 
   expect(run('curl http://portal.siege.test').exitCode).toBe(0);
   expect(run('dig portal.siege.test').output).toContain('192.0.2.20');
   expect(run('clear').clear).toBe(true);
-  expect(run('help rm').output).toBe('rm FILE');
+  expect(run('help rm').output).toContain('rm FILE');
+  expect(run('help rm').output).toContain('Recursive removal and force flags are unsupported.');
+  expect(run('help').output).not.toContain('rm FILE');
+  expect(run('help').output).toContain('help ALL');
+  const inventory = run('help ALL');
+  expect(run('HELP all')).toEqual(inventory);
+  expect(run('Help All')).toEqual(inventory);
+  const names = [...inventory.output.matchAll(/^  ([\w-]+) +—/gm)].map(([, name]) => name);
+  expect(names.sort()).toEqual(['cat', 'cd', 'chgrp', 'chmod', 'clear', 'cp', 'curl', 'dig', 'edit', 'find', 'grep',
+    'groups', 'help', 'hostname', 'id', 'ip', 'journalctl', 'ls', 'man', 'mkdir', 'mv', 'ping', 'portalctl', 'ps',
+    'pwd', 'rm', 'ss', 'stat', 'systemctl', 'tail', 'touch', 'uptime', 'whoami'].sort());
+  expect(terminalCommandNames).toEqual(expect.arrayContaining(names));
+  expect(inventory.output.length).toBeLessThanOrEqual(terminalOutputLimit);
+  expect(run('help ALL 0').exitCode).toBe(1);
+  expect(run('help ALL 9999').exitCode).toBe(1);
+  expect(run('help topics').output).toContain('Traffic Analysis');
+  expect(run('help discovery').output).toContain('help COMMAND');
+  expect(run('help --search firewall').output).toContain('ufw');
+  expect(run('man ls').output).toBe(run('help ls').output);
+  expect(run('ls -R').output).toContain('See help ls');
   for (const command of ['ls -R', 'pwd; pwd', 'cat /etc/hostname | hostname', 'echo x', 'constructor',
     'cat "hostname', 'cp "hostname"backup', 'curl https://localhost', 'ping 127.0.0.1', 'dig example.org',
     'tail -n 101 /etc/passwd', 'rm -rf /', 'touch ../../invalid']) {

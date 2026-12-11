@@ -5,12 +5,39 @@ import { existsSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { createInterface } from 'readline';
+import { ActionEnvelopeSchema, SimulationActionSchema } from '../../shared';
 import { MatchManager } from './matchManager';
 
 describe('Backend Server', () => {
   it('should import match manager without errors', () => {
     // This test ensures the module can be imported properly
     expect(MatchManager).toBeDefined();
+  });
+});
+
+describe('Shared request validation', () => {
+  it('accepts the legacy GUID shape and keeps request and action validation strict', () => {
+    const request = {
+      roomId: 'test',
+      credential: 'a'.repeat(64),
+      matchId: 'aaaaaaaa-bbbb-ffff-ffff-cccccccccccc',
+      action: { kind: 'note', requestId: 'b'.repeat(32), text: '  Keep this note  ' },
+    };
+    expect(SimulationActionSchema.parse(request)).toEqual({
+      ...request, action: { ...request.action, text: 'Keep this note' },
+    });
+    expect(SimulationActionSchema.safeParse({ ...request, matchId: 'invalid' }).success).toBe(false);
+    expect(SimulationActionSchema.safeParse({ ...request, playerId: 'other' }).success).toBe(false);
+    expect(SimulationActionSchema.safeParse({ ...request, action: { ...request.action, team: 'blue' } }).success).toBe(false);
+  });
+
+  it('preserves string-keyed envelope payloads and rejects non-record payloads', () => {
+    const envelope = {
+      requestId: 'request', roomId: 'room', actionType: 'action',
+      timestamp: new Date(0), payload: { count: 1, flags: [true] },
+    };
+    expect(ActionEnvelopeSchema.parse(envelope)).toEqual(envelope);
+    expect(ActionEnvelopeSchema.safeParse({ ...envelope, payload: [] }).success).toBe(false);
   });
 });
 

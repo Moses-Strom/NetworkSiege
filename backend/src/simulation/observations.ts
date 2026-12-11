@@ -1,12 +1,14 @@
 import { z } from 'zod';
 import type { MatchConfig, Role } from '../../../shared';
 import { portNumber, timestamp } from './snapshotValidation';
+import { captureEvidenceSchema, maxTrafficEvidence } from './traffic';
 
 const device = z.string().min(1).max(32);
 const address = z.string().max(15).optional();
-const step = z.enum(['environment', 'discovery', 'exposure', 'service', 'evidence', 'commerce']);
+const step = z.enum(['environment', 'discovery', 'exposure', 'service', 'evidence', 'commerce', 'traffic']);
 export const playerObservationSchema = z.object({
   steps: z.array(step).max(step.options.length),
+  traffic: z.array(captureEvidenceSchema).max(maxTrafficEvidence).optional(),
   probes: z.array(z.object({
     from: device, to: device, sourceAddress: address, targetAddress: address, probe: z.enum(['ICMP', 'HTTP']), reachable: z.boolean(), at: timestamp,
   }).strict()).max(32),
@@ -23,6 +25,14 @@ export const playerObservationSchema = z.object({
 export type PlayerObservations = z.infer<typeof playerObservationSchema>;
 export type GuidanceStep = z.infer<typeof step>;
 export const emptyObservations = (): PlayerObservations => ({ steps: [], probes: [], exposures: [] });
+
+export function trafficGuidance(role: Role, difficulty: MatchConfig['difficulty'], steps: readonly GuidanceStep[]) {
+  return {
+    text: difficulty !== 'beginner' ? 'Corroborate a virtual connection using traffic metadata' : role === 'red'
+      ? 'Compare a connection from your workstation with its captured traffic' : 'Read a capture from an authorized virtual interface',
+    done: steps.includes('traffic'),
+  };
+}
 
 export function guidanceFor(difficulty: MatchConfig['difficulty'], role: Role, steps: GuidanceStep[], recovered: boolean,
   patchVerified?: boolean, kernel?: { installed: boolean; active: boolean; verified: boolean }) {

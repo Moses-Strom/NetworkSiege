@@ -1,3 +1,5 @@
+> Historical milestone record. See the [current architecture](../../ARCHITECTURE.md) and [task list](../../TASKS.md) for the current state.
+
 # Network Siege - Session 1C-C1 Handoff
 
 ## Task Status: Complete

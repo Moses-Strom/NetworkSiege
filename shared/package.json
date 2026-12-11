@@ -19,8 +19,8 @@
   "author": "Network Siege Team",
   "license": "MIT",
   "dependencies": {
-    "zod": "^3.24.1",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.10.3"

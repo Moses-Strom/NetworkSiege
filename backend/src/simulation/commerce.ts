@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { CommandError, root } from './filesystem';
 import type { VirtualNetwork } from './network';
+import type { TrafficContext } from './traffic';
 
 export const shopHost = 'web-01';
 export const shopApp = 'orders-01';
@@ -101,8 +102,9 @@ export class Commerce {
     }
   }
 
-  acceptingOrders(network: VirtualNetwork): boolean {
-    return network.requiredAvailable(shopCustomer, shopServices.storefront) &&
+  acceptingOrders(network: VirtualNetwork, trace?: TrafficContext): boolean {
+    const ready = !trace || network.localServiceReady(shopServices.checkout);
+    return network.requiredAvailable(shopCustomer, shopServices.storefront, trace, ready) &&
       network.available(shopHost, shopServices.checkout);
   }
 
@@ -112,8 +114,9 @@ export class Commerce {
 
   run(network: VirtualNetwork, now: number) {
     const id = ++this.state.attempts;
+    const trace = network.traffic && { at: now, transaction: id };
     const previous = this.state.lastResult;
-    if (!this.acceptingOrders(network)) {
+    if (!this.acceptingOrders(network, trace)) {
       this.state.lastResult = 'checkout-unavailable';
     } else {
       const order = { id, at: now, sku: this.product(id), notified: false };
@@ -121,7 +124,7 @@ export class Commerce {
       if (this.state.orders.length > recordLimit) this.state.orders.shift();
       this.state.sold[this.productIndex(id)]++;
       this.state.committed++;
-      order.notified = network.available(shopApp, shopServices.notifications);
+      order.notified = network.observeService(shopApp, shopServices.notifications, trace);
       if (order.notified) this.state.notifications++;
       this.state.lastResult = order.notified ? 'delivered' : 'notification-unavailable';
     }

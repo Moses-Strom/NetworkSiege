@@ -1,3 +1,5 @@
+> Historical planning material from the initial scaffold. See [development direction](../DEVELOPMENT_DIRECTION.md) and [current tasks](../../TASKS.md) for active work.
+
 # Network Siege — Compact Project Brief
 
 Network Siege is a browser-first, multiplayer-first competitive red-versus-blue cyber-defense **simulation**. A lightweight authoritative Node.js/TypeScript game server maintains per-match virtual state and team-scoped information; React/TypeScript clients render topology, terminal, events, objectives, guidance, and score. Socket.IO provides match updates; SQLite is the preferred local database for authoritative persistence. The engine does not launch separate Linux/Windows VMs or execute player-supplied commands on the host.

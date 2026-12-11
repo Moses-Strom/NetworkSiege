@@ -10,7 +10,7 @@ import { CommandError } from './filesystem';
 type Side = TeamRecord['team'];
 const receiptLimit = 256;
 const receipt = z.object({
-  requestId: operationId, recordId: operationId, actor: z.string().uuid(), digest: z.string().regex(/^[0-9a-f]{64}$/),
+  requestId: operationId, recordId: operationId, actor: z.guid(), digest: z.string().regex(/^[0-9a-f]{64}$/),
 }).strict();
 const teamState = teamOperationsViewSchema.extend({ receipts: z.array(receipt).max(receiptLimit) }).strict();
 export const operationsSnapshot = z.object({ red: teamState, blue: teamState }).strict();

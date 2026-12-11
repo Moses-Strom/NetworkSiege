@@ -1,9 +1,15 @@
 import { z } from 'zod';
+import { createHash, randomUUID } from 'node:crypto';
+import { virtualEditorLimit } from '../../../shared';
 import { checkedMap, timestamp, virtualPath } from './snapshotValidation';
 
 type Metadata = { owner: string; group: string; mode: number; modifiedAt: number };
-type Entry = Metadata & ({ kind: 'directory' } | { kind: 'file'; text: string });
-export type Account = { name: string; uid: number; group: string; home: string };
+type Entry = Metadata & ({ kind: 'directory' } | { kind: 'file'; text: string; revision?: string });
+export type FileEditor = { path: string; text: string; writable: boolean; revision: string;
+  save: (account: Account, next: string, now: number, validate: () => void) => FileEditor };
+export type Account = { name: string; uid: number; group: string; home: string; groups?: string[];
+  kind?: 'local' | 'directory' | 'service' };
+export const inGroup = (user: Account, group: string) => user.group === group || !!user.groups?.includes(group);
 
 export const operator: Account = { name: 'operator', uid: 1000, group: 'ops', home: '/home/operator' };
 export const root: Account = { name: 'root', uid: 0, group: 'root', home: '/root' };
@@ -19,7 +25,7 @@ const metadata = z.object({ owner: z.string().min(1), group: z.string().min(1),
   mode: z.number().int().min(0).max(0o777), modifiedAt: timestamp });
 const snapshot = z.array(z.tuple([virtualPath, z.discriminatedUnion('kind', [
   metadata.extend({ kind: z.literal('directory') }).strict(),
-  metadata.extend({ kind: z.literal('file'), text: z.string() }).strict(),
+  metadata.extend({ kind: z.literal('file'), text: z.string(), revision: z.guid().optional() }).strict(),
 ])]));
 
 export class VirtualFilesystem {
@@ -54,7 +60,13 @@ export class VirtualFilesystem {
   }
 
   systemFile(path: string, contents: string, now: number, mode = 0o644) {
-    this.entries.set(path, { kind: 'file', owner: 'root', group: 'root', mode, modifiedAt: now, text: contents });
+    const previous = this.entries.get(path);
+    this.entries.set(path, { kind: 'file', owner: 'root', group: 'root', mode, modifiedAt: now, text: contents,
+      ...(previous && { revision: randomUUID() }) });
+  }
+
+  private updateMetadata(path: string, entry: Entry, changes: Partial<Metadata>) {
+    this.entries.set(path, entry.kind === 'file' ? { ...entry, ...changes, revision: randomUUID() } : { ...entry, ...changes });
   }
 
   stat(cwd: string, input: string, user: Account) {
@@ -83,21 +95,22 @@ export class VirtualFilesystem {
     const path = this.resolve(cwd, input, user);
     const entry = this.require(path);
     if (user.uid !== 0 && entry.owner !== user.name) throw new CommandError('chmod: Operation not permitted');
-    Object.assign(entry, { mode, modifiedAt: now });
+    this.updateMetadata(path, entry, { mode, modifiedAt: now });
   }
 
   chown(cwd: string, input: string, user: Account, owner: Account, now: number) {
     if (user.uid !== 0) throw new CommandError('chown: Operation not permitted');
-    const entry = this.require(this.resolve(cwd, input, user));
-    Object.assign(entry, { owner: owner.name, group: owner.group, modifiedAt: now });
+    const path = this.resolve(cwd, input, user);
+    this.updateMetadata(path, this.require(path), { owner: owner.name, group: owner.group, modifiedAt: now });
   }
 
   chgrp(cwd: string, input: string, user: Account, group: string, now: number) {
-    const entry = this.require(this.resolve(cwd, input, user));
-    if (user.uid !== 0 && (entry.owner !== user.name || user.group !== group)) {
+    const path = this.resolve(cwd, input, user);
+    const entry = this.require(path);
+    if (user.uid !== 0 && (entry.owner !== user.name || !inGroup(user, group))) {
       throw new CommandError('chgrp: Operation not permitted');
     }
-    Object.assign(entry, { group, modifiedAt: now });
+    this.updateMetadata(path, entry, { group, modifiedAt: now });
   }
 
   write(cwd: string, input: string, contents: string, user: Account, now: number) {
@@ -105,7 +118,42 @@ export class VirtualFilesystem {
     const entry = this.require(path);
     if (entry.kind !== 'file') throw new CommandError('Only regular virtual files can be edited');
     this.access(entry, path, user, 2);
-    Object.assign(entry, { text: contents, modifiedAt: now });
+    this.entries.set(path, { ...entry, text: contents, modifiedAt: now, revision: randomUUID() });
+  }
+
+  openEditor(cwd: string, input: string, user: Account): FileEditor {
+    const path = this.resolve(cwd, input, user);
+    const entry = this.entries.get(path);
+    if (input.endsWith('/') || entry?.kind === 'directory') throw new CommandError('Expected a regular virtual file');
+    const text = entry ? this.read('/', path, user) : '';
+    if (Buffer.byteLength(text) > virtualEditorLimit) throw new CommandError('Virtual file exceeds the editor size limit');
+    const checkWrite = (account: Account) => {
+      this.resolve('/', path, account);
+      const current = this.entries.get(path);
+      if (current?.kind === 'directory') throw new CommandError('Expected a regular virtual file');
+      if (current) this.access(current, path, account, 6);
+      else this.directory(parent(path), account, 3);
+      return current;
+    };
+    let writable = true;
+    try { checkWrite(user); } catch (error) {
+      if (!(error instanceof CommandError) || !entry) throw error;
+      writable = false;
+    }
+    // Replacements give every file mutation a distinct revision, even within one simulation tick.
+    const revision = createHash('sha256').update(JSON.stringify(entry
+      ? [entry.owner, entry.group, entry.mode, entry.modifiedAt, entry.text, entry.revision]
+      : null)).digest('hex');
+    return { path, text, writable, revision, save: (account: Account, next: string, now: number, validate: () => void) => {
+      if (checkWrite(account) !== entry) throw new CommandError('File changed since it was opened. Reopen it before saving.');
+      if (Buffer.byteLength(next) > virtualEditorLimit || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(next)) {
+        throw new CommandError('Expected virtual plain text within the editor size limit');
+      }
+      validate();
+      if (!entry) this.create('/', path, account, now, 'file');
+      this.write('/', path, next, account, now);
+      return this.openEditor('/', path, account);
+    } };
   }
 
   executable(path: string, user: Account) {
@@ -122,7 +170,7 @@ export class VirtualFilesystem {
   }
 
   private access(entry: Entry, path: string, user: Account, mask: number) {
-    const shift = entry.owner === user.name ? 6 : entry.group === user.group ? 3 : 0;
+    const shift = entry.owner === user.name ? 6 : inGroup(user, entry.group) ? 3 : 0;
     if (user.uid !== 0 && (((entry.mode >> shift) & mask) !== mask)) {
       throw new CommandError(`${path}: Permission denied`);
     }
@@ -201,14 +249,16 @@ export class VirtualFilesystem {
       if (kind === 'directory') throw new CommandError(`${path}: File exists`);
       if (entry.kind === 'file' && input.endsWith('/')) throw new CommandError(`${path}: Not a directory`);
       this.access(entry, path, user, 2);
-      entry.modifiedAt = now;
+      this.updateMetadata(path, entry, { modifiedAt: now });
       return;
     }
     if (kind === 'file' && input.endsWith('/')) throw new CommandError(`${path}: Not a directory`);
     this.directory(parent(path), user, 3);
     this.reserve();
     const meta = { owner: user.name, group: user.group, modifiedAt: now };
-    this.entries.set(path, kind === 'file' ? { ...meta, kind, mode: 0o644, text: '' } : { ...meta, kind, mode: 0o755 });
+    this.entries.set(path, kind === 'file'
+      ? { ...meta, kind, mode: 0o644, text: '', revision: randomUUID() }
+      : { ...meta, kind, mode: 0o755 });
   }
 
   transfer(cwd: string, source: string, destination: string, user: Account, now: number, move: boolean) {
@@ -224,7 +274,7 @@ export class VirtualFilesystem {
     if (!existing || move) this.directory(parent(to), user, 3);
     if (move) {
       this.directory(parent(from), user, 3);
-      this.entries.set(to, entry);
+      this.entries.set(to, { ...entry, revision: randomUUID() });
       this.entries.delete(from);
     } else {
       this.access(entry, from, user, 4);
@@ -232,7 +282,7 @@ export class VirtualFilesystem {
       else this.reserve();
       this.entries.set(to, {
         kind: 'file', owner: existing?.owner ?? user.name, group: existing?.group ?? user.group,
-        mode: existing?.mode ?? (entry.mode & 0o755), modifiedAt: now, text: entry.text
+        mode: existing?.mode ?? (entry.mode & 0o755), modifiedAt: now, text: entry.text, revision: randomUUID()
       });
     }
   }

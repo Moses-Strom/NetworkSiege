@@ -8,15 +8,26 @@ interface IncidentDefinition {
   description: string;
   deviceId: string;
   unit: string;
+}
+
+interface ExerciseIncidentDefinition extends IncidentDefinition {
   observation: string;
   canApply: (network: VirtualNetwork) => boolean;
   apply: (network: VirtualNetwork, now: number) => void;
   recovered: (network: VirtualNetwork) => boolean;
 }
 
+export const portalAccessObjective: IncidentDefinition = {
+  id: 'account-activity',
+  title: 'Sustain access to the internal review',
+  description: 'Investigate public service information, then demonstrate that a restricted virtual session can read an internal review through the response window.',
+  deviceId: 'web-01',
+  unit: 'sshd',
+};
+
 // These exercise events directly toggle fictional state. They model observable
 // consequences and recovery without modeling an intrusion procedure.
-export const incidentCatalog: readonly IncidentDefinition[] = [
+export const incidentCatalog: readonly ExerciseIncidentDefinition[] = [
   {
     id: 'web-disruption', title: 'Portal interruption',
     description: 'Simulate an unplanned portal service stop. The objective holds while the unit stays stopped.',
@@ -46,7 +57,7 @@ export const incidentCatalog: readonly IncidentDefinition[] = [
   }
 ];
 
-export const enterpriseIncidents: readonly IncidentDefinition[] = [
+export const enterpriseIncidents: readonly ExerciseIncidentDefinition[] = [
   {
     id: 'web-disruption', title: 'Intranet continuity exercise',
     description: 'Observe the employee intranet, then request the fictional continuity exercise. The objective holds while the intranet unit stays stopped.',
@@ -73,7 +84,7 @@ export const enterpriseIncidents: readonly IncidentDefinition[] = [
   },
 ];
 
-export const commerceIncidents: readonly IncidentDefinition[] = [
+export const commerceIncidents: readonly ExerciseIncidentDefinition[] = [
   {
     id: 'web-disruption', title: 'Checkout continuity drill',
     description: 'Verify the storefront responds, then request a checkout drill. The synthetic checkout unit pauses while the catalog stays open.',
@@ -101,7 +112,7 @@ export const commerceIncidents: readonly IncidentDefinition[] = [
 ];
 
 export interface IncidentState {
-  definition: IncidentDefinition;
+  definition: IncidentDefinition | ExerciseIncidentDefinition;
   outcome: ObjectiveView['outcome'];
   resolvesAt?: number;
   recovered: boolean;

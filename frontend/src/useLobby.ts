@@ -1,13 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
+import { clearNanoDrafts, clearRoundDrafts } from './components/nanoDrafts';
 import type {
   HistoricalMatch, MatchConfig, MatchHistoryPage, RematchSettings, Role, RoomSnapshot,
-  SimulationAction, SimulationReply, SimulationRequest, SimulationSnapshot, TeamOperationReply, TerminalEntry,
+  SimulationAction, SimulationReply, SimulationRequest, SimulationSnapshot, TeamOperationReply, TerminalEntry, TerminalResult,
 } from '../../shared/src/types';
-
-declare const process: {
-  env: { NODE_ENV: string; REACT_APP_BACKEND_URL?: string };
-};
 
 type PrivateGrant = { roomId: string; host: boolean };
 type GuestSession = { playerId: string; credential: string };
@@ -79,8 +76,8 @@ interface LobbyActions {
   recover: (recovery: string) => void;
 }
 
-const backendUrl = process.env.REACT_APP_BACKEND_URL ||
-  (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:3001' : window.location.origin);
+const backendUrl = import.meta.env.REACT_APP_BACKEND_URL ||
+  (import.meta.env.DEV ? 'http://127.0.0.1:3001' : window.location.origin);
 const sessionKey = 'network-siege.guest:' + backendUrl;
 
 function readSession(): GuestSession | null {
@@ -94,6 +91,7 @@ function readSession(): GuestSession | null {
 }
 
 function storeSession(session: GuestSession | null) {
+  if (!session) clearNanoDrafts();
   try {
     if (session) sessionStorage.setItem(sessionKey, JSON.stringify(session));
     else sessionStorage.removeItem(sessionKey);
@@ -109,6 +107,7 @@ export function useLobby() {
   const [simulation, setSimulation] = useState<SimulationSnapshot | null>(null);
   const [teamOperation, setTeamOperation] = useState<TeamOperationReply>();
   const [terminalHistory, setTerminalHistory] = useState<Record<string, TerminalEntry[]>>({});
+  const [editorReply, setEditorReply] = useState<{ tab: string; result: TerminalResult }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -136,8 +135,10 @@ export function useLobby() {
 
     function showRoom(room: RoomSnapshot | null) {
       if (room?.roomId !== activeRoom?.roomId || room?.matchId !== activeRoom?.matchId) {
+        if (activeRoom?.matchId) clearRoundDrafts(activeRoom.matchId);
         setSimulation(null);
         setTerminalHistory({});
+        setEditorReply(undefined);
       }
       activeRoom = room;
       setSnapshot(room);
@@ -349,6 +350,9 @@ export function useLobby() {
         if (teamOperation?.requestId !== pending.action.requestId) return;
         setTeamOperation(teamOperation);
       } else if (teamOperation) return;
+      if (pending.action.kind === 'terminal' && result && (result.editor || pending.action.editorSave)) {
+        setEditorReply({ tab: pending.action.sessionId ?? pending.action.deviceId, result });
+      }
       if (pending.action.kind === 'terminal' && result && !durableTerminals) {
         const { deviceId, command } = pending.action;
         setTerminalHistory((history) => ({
@@ -520,7 +524,7 @@ export function useLobby() {
 
   return {
     connection, playerId, snapshot, simulation, terminalHistory, busy, error, notice, inviteRequired, privateGrant,
-    historyPage, historicalMatch, recoveryCode, teamOperation,
+    historyPage, historicalMatch, recoveryCode, teamOperation, editorReply, clearEditorReply: setEditorReply,
     createRoom: (...args: Parameters<LobbyActions['createRoom']>) => actions.current?.createRoom(...args),
     joinRoom: (...args: Parameters<LobbyActions['joinRoom']>) => actions.current?.joinRoom(...args),
     leaveRoom: () => actions.current?.leaveRoom(),

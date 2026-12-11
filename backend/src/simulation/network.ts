@@ -10,6 +10,8 @@ import { PackageInventory } from './packages';
 import { enterpriseScenarioDate, jammyCurl, nobleSudo, rockyOpenSsh } from './advisories';
 import { KernelInventory } from './kernel';
 import { Commerce, shopApp, shopCustomer, shopDatabase, shopDomain, shopInventory, shopMail, shopServices } from './commerce';
+import { IdentityReview, serviceAccessAllowed } from './identityReview';
+import { TrafficApplication, TrafficContext, TrafficLedger, TrafficPath, TrafficStatus, virtualName } from './traffic';
 
 export interface Host {
   id: string;
@@ -27,7 +29,8 @@ type Interface = Host['interfaces'][number];
 type Endpoint = { host: Host; address: string };
 type Protocol = ProbeProtocol | 'journal' | 'auth' | 'repository' | 'scenario-change' | 'local' | 'database' | 'inventory' | 'mail';
 type PortTransport = Exclude<Transport, 'icmp'>;
-type DnsProbe = (server: Host, transport: PortTransport, address: string) => void;
+type DnsDetails = Extract<TrafficContext['details'], { kind: 'dns' }>;
+type DnsProbe = (server: Host, transport: PortTransport, address: string, available: boolean, details?: DnsDetails) => void;
 export interface Service {
   id: string;
   deviceId: string;
@@ -138,6 +141,7 @@ export class VirtualNetwork {
   private readonly inventories = new Map<string, PackageInventory>();
   readonly kernels = new Map<string, KernelInventory>();
   readonly commerce?: Commerce;
+  readonly accessReleaseName?: string;
   get routedScenario() { return this.enterprise || !!this.commerce; }
   get editableRouting() { return this.tables.size > 0; }
   portalAccess: 'standard' | 'restricted' = 'standard';
@@ -219,7 +223,7 @@ export class VirtualNetwork {
       host.online = saved.online;
       host.fs.restore(saved.fs);
       host.firewall.restore(saved.firewall, this.editableRouting ? host.interfaces.map(({ name }) => name) : []);
-      host.ssh?.restore(saved.ssh);
+      host.ssh?.restore(saved.ssh, now);
     }
     for (const [id, service] of services) {
       const original = this.service(id);
@@ -256,7 +260,8 @@ export class VirtualNetwork {
   }
 
   constructor(readonly startedAt: number, readonly operational = false, seed = '', difficulty: MatchConfig['difficulty'] = 'normal',
-    readonly enterprise = false, commerce = false) {
+    readonly enterprise = false, commerce = false, portalAccessProfile = false, private readonly integratedReview = false,
+    private readonly managedSsh = false) {
     if (commerce) this.commerce = new Commerce(seed);
     const profile = operational ? difficulty : 'normal';
     const beginner = profile === 'beginner';
@@ -281,7 +286,10 @@ export class VirtualNetwork {
       this.hosts.set(id, {
         id, os: { family: 'linux', name: 'Debian GNU/Linux' }, online: true,
         interfaces: [{ name: 'eth0', address, segment }], accounts: [root, operator], fs, firewall: new Firewall(),
-        ...(operational && id !== workstation && { ssh: new VirtualSsh(fs, startedAt, !this.routedScenario && id === 'web-01', variant, !advanced) })
+        ...(operational && id !== workstation && {
+          ssh: new VirtualSsh(fs, startedAt, id === 'web-01' && (!this.routedScenario || integratedReview),
+            variant, !advanced || integratedReview, this.managedSsh ? 'key' : undefined)
+        })
       });
       if (id !== workstation) this.addService(id, 'sshd', 'ssh', 22);
       if (operational && id !== workstation) {
@@ -307,6 +315,22 @@ export class VirtualNetwork {
     this.writePortalConfig(startedAt);
     if (enterprise) this.configureEnterprise(difficulty, collectorAddress);
     if (this.commerce) this.configureCommerce(collectorAddress);
+    if (portalAccessProfile || integratedReview) {
+      const suffix = digest.toString('hex').slice(0, 6) + '.siege.test';
+      const hostname = (commerce ? 'store-' : 'portal-') + suffix;
+      if (!integratedReview) this.records.delete('portal.siege.test');
+      this.records.set(hostname, 'web-01');
+      this.getHost(workstation).fs.systemFile('/home/operator/brief',
+        'Customer bookmark: ' + hostname + '\nCompare the public service response with the services visible from this workstation.', startedAt);
+      if (integratedReview && enterprise) {
+        this.accessReleaseName = 'employee-' + suffix;
+        this.records.set(this.accessReleaseName, 'internal-01');
+      }
+      if (integratedReview && commerce) {
+        const sensor = this.addService('web-01', 'auditd', 'local', 0);
+        if (!(beginner || (intermediate && (digest[2] & 1) === 0))) sensor.startedAt = null;
+      }
+    }
   }
 
   private configureCommerce(collectorAddress: string) {
@@ -372,7 +396,8 @@ export class VirtualNetwork {
     this.hosts.set(id, {
       id, os: { family: 'linux', name: 'Debian GNU/Linux 12' }, online: true,
       interfaces: [{ name: 'eth0', address, segment }], accounts: [root, operator], fs,
-      firewall: new Firewall(), ssh: new VirtualSsh(fs, this.startedAt, false, false, false),
+      firewall: new Firewall(), ssh: new VirtualSsh(fs, this.startedAt, this.integratedReview && id === 'internal-01',
+        false, false, this.managedSsh ? (id === 'internal-01' ? 'certificate' : 'key') : undefined),
     });
     this.setResolver(id, defaultResolver, this.startedAt);
     this.setForwarder(id, collectorAddress);
@@ -473,7 +498,7 @@ export class VirtualNetwork {
 
   enablePackages(kernelMaintenance = false) {
     if (this.inventories.size) return;
-    if (!this.editableRouting || (!this.routedScenario && !kernelMaintenance && !this.interfaceLayout)) {
+    if (!this.editableRouting || (!this.routedScenario && !kernelMaintenance && !this.interfaceLayout && !this.integratedReview)) {
       throw new Error('Package maintenance requires the operational routing layout');
     }
     this.addService('dns-01', 'package-repository', 'repository', 443);
@@ -693,7 +718,10 @@ export class VirtualNetwork {
     return this.route(from, to, address)?.source?.address;
   }
 
-  private segmentAllows(from: string, target: Interface, source: Interface | undefined, protocol: Protocol) {
+  private segmentAllows(from: string, to: Host, target: Interface, source: Interface | undefined, protocol: Protocol) {
+    if (protocol === 'ssh' && this.identityReview?.source === from && this.identityReview.target === to.id) return true;
+    if (this.integratedReview && from === workstation && source?.segment === external &&
+        protocol === 'ssh' && this.publicExerciseHost(to.id)) return true;
     const legacyRules: Rule[] = !this.operational && this.portalAccess === 'standard'
       ? [{ from: external, to: 'application', protocol: 'scenario-change', allow: true }, ...this.rules]
       : this.rules;
@@ -732,7 +760,7 @@ export class VirtualNetwork {
       router.firewall.permits('out', port, transport, { ...packet, iface: router.interfaces.find(({ segment }) => segment === route.target.segment)?.name }));
     return {
       egress: source?.firewall.permits('out', port, transport, { ...packet, iface: route.source?.name }) ?? true,
-      segment: transit && this.segmentAllows(from, route.target, route.source, protocol),
+      segment: transit && this.segmentAllows(from, to, route.target, route.source, protocol),
       routed,
       ingress: to.firewall.permits('in', port, transport, { ...packet, iface: route.target.name }),
     };
@@ -774,19 +802,101 @@ export class VirtualNetwork {
     return this.serviceAvailable(from, id, [], undefined, address);
   }
 
-  private serviceAvailable(from: string, id: string, chain: readonly string[], transport?: Transport, address?: string): boolean {
+  observeService(from: string, id: string, trace?: TrafficContext, address?: string, operationReady = true): boolean {
+    return this.serviceAvailable(from, id, [], undefined, address, trace, operationReady);
+  }
+
+  localServiceReady(id: string) {
     const service = this.service(id);
-    if (service.protocol === 'local' && from !== service.deviceId) return false;
+    return this.inspectListener(service.deviceId, service).ready;
+  }
+
+  private inspectListener(from: string, service: Service, transport?: Transport, address?: string) {
+    const { id } = service;
     const host = this.getHost(service.deviceId);
     const binding = service.bind && this.listenerAddresses(service);
-    if ((binding && (!binding.length || (address !== undefined && !binding.includes(address)))) ||
-        service.startedAt === null ||
-        !this.permitted(from, host, service.protocol, service.port, transport, address ?? (binding ? binding[0] : undefined))) return false;
-    if (id === portal && this.portalProfile === 'maintenance') return false;
-    if (this.commerce && !this.commerce.configHealthy(this, id)) return false;
-    return !chain.includes(id) && service.dependencies.every((dependency) =>
-      this.enterprise && dependency === dns ? this.resolverAvailable(service.deviceId, 'udp') :
-        this.serviceAvailable(service.deviceId, dependency, [...chain, id]));
+    const destination = address ?? (binding ? binding[0] : undefined);
+    const ready = (service.protocol !== 'local' || from === service.deviceId) &&
+      !(binding && (!binding.length || (address !== undefined && !binding.includes(address)))) &&
+      service.startedAt !== null && this.permitted(from, host, service.protocol, service.port, transport, destination) &&
+      (id !== portal || this.portalProfile !== 'maintenance') &&
+      (!this.commerce || this.commerce.configHealthy(this, id)) && serviceAccessAllowed(this, id);
+    return { host, destination, ready };
+  }
+
+  private serviceAvailable(from: string, id: string, chain: readonly string[], transport?: Transport, address?: string,
+    trace?: TrafficContext, operationReady = true): boolean {
+    const service = this.service(id);
+    const { host, destination, ready } = this.inspectListener(from, service, transport, address);
+    const available = ready && operationReady &&
+      !chain.includes(id) && service.dependencies.every((dependency) =>
+        this.enterprise && dependency === dns ? this.resolverAvailable(service.deviceId, 'udp', undefined, trace, this.simulatedName('dns-01')) :
+          this.serviceAvailable(service.deviceId, dependency, [...chain, id], undefined, undefined, trace));
+    if (trace && service.protocol !== 'local' && service.protocol !== 'scenario-change') {
+      const details = service.protocol === 'http' ? {
+        kind: 'http', method: trace.transaction ? 'POST' : 'GET',
+        host: this.simulatedName(host.id),
+        path: trace.transaction ? (id === shopServices.application ? '/orders' : '/checkout') : '/',
+      } as const : {
+        kind: 'service', operation: service.protocol === 'auth' ? 'authentication' : service.protocol === 'mail' ? 'delivery' :
+          service.protocol === 'database' ? 'connect' : 'health-check',
+      } as const;
+      this.observeTraffic({ ...trace, service: id, details }, from, host, service.protocol, service.port, transport ?? serviceTransports(service.protocol)[0],
+        available ? 'completed' : 'unavailable', destination);
+    }
+    return available;
+  }
+
+  identityReview?: IdentityReview;
+  traffic?: TrafficLedger;
+  onCollectedTraffic?: (result: NonNullable<ReturnType<TrafficLedger['record']>>) => void;
+
+  observeTraffic(trace: TrafficContext, from: string, to: Host, application: TrafficApplication, port: number,
+    transport: Transport, status: TrafficStatus, address?: string) {
+    if (!this.traffic || from === to.id) return;
+    const route = this.route(from, to, address);
+    const source = this.hosts.get(from);
+    const origin = route?.source ?? source?.interfaces[0];
+    const target = address === undefined ? to.interfaces[0] : to.interfaces.find((iface) => iface.address === address);
+    if (!target?.address || (source && !origin?.address) || (!source && from !== external)) return;
+    const path: TrafficPath = [];
+    let reached = false;
+    let policyDenied = false;
+    if (route && (!source || source.online)) {
+      const policy = this.flowPolicy(from, to, route, application, port, transport);
+      policyDenied = !policy.egress || !policy.segment || !policy.ingress;
+      const add = (host: string, iface: Interface, direction: 'in' | 'out') =>
+        path.push({ host, iface: iface.name, segment: iface.segment, direction });
+      if (policy.egress) {
+        if (source && route.source) add(source.id, route.source, 'out');
+        if (policy.routed) {
+          const router = this.getHost(enterpriseRouter);
+          const entry = router.interfaces.find(({ segment }) => segment === (route.source?.segment ?? external));
+          const exit = router.interfaces.find(({ segment }) => segment === route.target.segment);
+          if (entry) add(router.id, entry, 'in');
+          if (exit && policy.segment) add(router.id, exit, 'out');
+        }
+        if (policy.segment && to.online) add(to.id, route.target, 'in');
+        reached = policy.segment && policy.ingress && to.online;
+      }
+    }
+    const sensor = application !== 'journal' ? path.find(({ host }) => this.trafficSensorStatus(host) === 'collecting') : undefined;
+    const ssh = application === 'ssh' ? this.services.get(to.id + '/sshd') : undefined;
+    const service = trace.service ?? (ssh?.port === port ? ssh.id : undefined);
+    const details = trace.details?.kind === 'http' && reached && this.services.get(trace.service ?? '')?.startedAt != null
+      ? { ...trace.details, response: trace.details.response ?? (status === 'completed' ?
+        (trace.details.method === 'POST' ? 201 : 200) : 503) } as const
+      : trace.details ?? (trace.sshAuthentication ? { kind: 'service', operation: 'authentication' } as const : undefined);
+    const collected = this.traffic.record({ ...trace,
+      service, details,
+      ...(policyDenied && { policyDenied: true as const }),
+      source: { host: from, address: origin?.address ?? externalAddress, iface: origin?.name ?? external,
+        port: port ? 49152 + ((trace.at + port) % 16384) : 0 },
+      destination: { host: to.id, address: target.address, iface: target.name, port },
+      path, status, application, transport,
+    }, sensor);
+    if (collected) this.onCollectedTraffic?.(collected);
+    return collected?.observation.correlation;
   }
 
   listenerAddresses(service: Service) {
@@ -806,10 +916,14 @@ export class VirtualNetwork {
   }
 
   reloadForwarder(host: Host) {
-    const text = host.fs.read('/', forwardingConfig, root).trim();
+    this.forwarderTargets.set(host.id, this.validateForwarder(host.fs.read('/', forwardingConfig, root)));
+  }
+
+  validateForwarder(contents: string) {
+    const text = contents.trim();
     const address = /^Collector=(\S+)$/.exec(text)?.[1];
     if (!address || !isFictionalAddress(address)) throw new CommandError('Expected Collector=FICTIONAL_IPV4');
-    this.forwarderTargets.set(host.id, address);
+    return address;
   }
 
   forwardingStatus(from: string) {
@@ -822,7 +936,23 @@ export class VirtualNetwork {
     return 'connected';
   }
 
-  private resolverAvailable(from: string, transport: PortTransport, probe?: DnsProbe) {
+  trafficSensorStatus(host: string) {
+    const unit = host + '/auditd';
+    if (!this.services.has(unit)) return undefined;
+    if (!this.available(host, unit)) return 'offline' as const;
+    return this.forwardingStatus(host) === 'connected' ? 'collecting' as const : 'forwarding unavailable' as const;
+  }
+
+  observeForwarding(from: string, at: number, status = this.forwardingStatus(from)) {
+    if (!this.traffic || status === 'stopped') return;
+    const address = this.forwarderTargets.get(from);
+    const target = address && this.hostAt(address);
+    if (target) this.observeTraffic({ at, service: collector, details: { kind: 'service', operation: 'forward' } },
+      from, target, 'journal', this.service(collector).port,
+      'tcp', status === 'connected' ? 'completed' : 'unavailable', address);
+  }
+
+  private resolver(from: string, transport: PortTransport) {
     const host = this.hosts.get(from);
     let address = defaultResolver;
     if (host && this.operational) {
@@ -830,30 +960,68 @@ export class VirtualNetwork {
         address = /^nameserver (\S+)$/m.exec(host.fs.read('/', resolverPath, root))?.[1] ?? '';
       } catch (error) {
         if (!(error instanceof CommandError)) throw error;
-        return false;
+        return;
       }
     }
     const server = this.hostAt(address);
-    if (!server) return false;
-    probe?.(server, transport, address);
-    return server.id === this.service(dns).deviceId && this.serviceAvailable(from, dns, [], transport, address);
+    if (!server) return;
+    const available = server.id === this.service(dns).deviceId && this.serviceAvailable(from, dns, [], transport, address);
+    return { server, address, available };
   }
 
-  requiredAvailable(from: string, id: string): boolean {
+  private resolverAvailable(from: string, transport: PortTransport, probe?: DnsProbe, trace?: TrafficContext, name?: string) {
+    if (name && trace) return this.dnsQuery(from, name, transport, probe, trace).available;
+    const resolver = this.resolver(from, transport);
+    if (!resolver) return false;
+    const { server, address, available } = resolver;
+    probe?.(server, transport, address, available);
+    if (trace) this.observeTraffic({ ...trace, service: dns }, from, server, 'dns', 53, transport,
+      available ? 'completed' : 'unavailable', address);
+    return available;
+  }
+
+  requiredAvailable(from: string, id: string, trace?: TrafficContext, operationReady = true): boolean {
     if (this.commerce) {
       if (id === shopServices.checkout) return this.commerce.acceptingOrders(this);
-      if (id === portal && !this.resolverAvailable(from, 'udp')) return false;
+      if (id === portal && !this.resolverAvailable(from, 'udp', undefined, trace, trace && shopDomain)) return false;
     }
-    return id === dns ? this.resolverAvailable(from, 'udp') : this.available(from, id);
+    return id === dns ? this.resolverAvailable(from, 'udp', undefined, trace) :
+      this.observeService(from, id, trace, undefined, operationReady);
   }
 
-  resolveDns(from: string, hostname: string, transport: PortTransport = 'udp', probe?: DnsProbe) {
-    if (!this.resolverAvailable(from, transport, probe)) throw new CommandError('Virtual DNS server unavailable');
-    const id = this.records.get(hostname.toLowerCase().replace(/\.$/, ''));
-    if (!id || (from === workstation && !this.publicExerciseHost(id))) throw new CommandError('NXDOMAIN');
-    const host = this.getHost(id);
-    if (!host.interfaces[0].address) throw new CommandError('NXDOMAIN');
-    return host;
+  observeLookup(from: string, hostname: string, trace: TrafficContext) {
+    return !!this.dnsQuery(from, hostname, 'udp', undefined, trace).host;
+  }
+
+  resolveDns(from: string, hostname: string, transport: PortTransport = 'udp', probe?: DnsProbe, trace?: TrafficContext) {
+    const result = this.dnsQuery(from, hostname, transport, probe, trace);
+    if (!result.available) throw new CommandError('Virtual DNS server unavailable');
+    if (!result.host) throw new CommandError('NXDOMAIN');
+    return result.host;
+  }
+
+  private dnsQuery(from: string, hostname: string, transport: PortTransport, probe?: DnsProbe, trace?: TrafficContext) {
+    const resolver = this.resolver(from, transport);
+    if (!resolver) return { available: false };
+    const { server, address, available } = resolver;
+    const name = hostname.toLowerCase().replace(/\.$/, '');
+    const id = available ? this.records.get(name) : undefined;
+    const host = id && (from !== workstation || this.publicExerciseHost(id)) ? this.getHost(id) : undefined;
+    const answer = host?.interfaces[0].address;
+    const details: DnsDetails | undefined = virtualName.test(name) ? {
+      kind: 'dns', name, type: 'A', response: answer ? 'NOERROR' : available ? 'NXDOMAIN' : 'NO_RESPONSE',
+      ...(answer && { answer, ttl: 60 as const }),
+    } : undefined;
+    probe?.(server, transport, address, available, details);
+    if (trace) this.observeTraffic({ ...trace, service: dns, details }, from, server, 'dns', 53, transport,
+      available ? 'completed' : 'unavailable', address);
+    return { available, host: answer ? host : undefined };
+  }
+
+  simulatedName(id: string) {
+    if (id === 'web-01' && this.commerce) return shopDomain;
+    if (id === 'internal-01') return 'intranet.siege.test';
+    return [...this.records].find(([, host]) => host === id)?.[0] ?? id + '.siege.test';
   }
 
   publicExerciseHost(id: string) {

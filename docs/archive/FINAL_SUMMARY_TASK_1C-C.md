@@ -1,3 +1,5 @@
+> Historical milestone record. See the [current architecture](../../ARCHITECTURE.md) and [task list](../../TASKS.md) for the current state.
+
 # Network Siege - Task 1C-C Review Summary
 
 ## Completed Work (Tasks 1A-1C-B)

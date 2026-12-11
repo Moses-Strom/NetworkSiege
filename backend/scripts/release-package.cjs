@@ -8,9 +8,9 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const inventory = 'RELEASE-MANIFEST.sha256';
 const backendModules = ['archiveMaintenance', 'index', 'matchArchive', 'matchManager', 'persistence',
   'privateAccess', 'recovery', 'requestSecurity', 'sessionManager'];
-const simulationModules = ['advisories', 'commerce', 'detection', 'filesystem', 'firewall', 'incidents',
-  'kernel', 'match', 'network', 'observations', 'packages', 'projection', 'routing', 'scoring',
-  'snapshotValidation', 'ssh', 'teamOperations', 'terminal'];
+const simulationModules = ['advisories', 'commerce', 'competition10', 'detection', 'filesystem', 'firewall', 'identityReview', 'incidents',
+  'kernel', 'match', 'network', 'objectives', 'observations', 'packages', 'portalAccess', 'projection', 'routing', 'scoring',
+  'snapshotValidation', 'ssh', 'teamOperations', 'terminal', 'terminalHelp', 'traffic'];
 
 function input(name) {
   let current = root;
@@ -23,22 +23,28 @@ function input(name) {
 }
 
 function browserFiles() {
-  const { files, entrypoints } = JSON.parse(input('frontend/build/asset-manifest.json'));
-  const assets = Object.values(files);
-  if (!assets.includes('/index.html') || !entrypoints.length || !entrypoints.every(entry => assets.includes('/' + entry))) {
-    throw new Error('Frontend asset manifest is missing entrypoints');
+  const manifestPath = 'frontend/build/asset-manifest.json';
+  const manifest = JSON.parse(input(manifestPath));
+  const entry = manifest['index.html'];
+  if (!entry?.isEntry || !entry.file?.endsWith('.js')) throw new Error('Missing frontend entrypoint');
+
+  const assets = new Set();
+  for (const chunk of Object.values(manifest)) {
+    for (const dependency of [...(chunk.imports ?? []), ...(chunk.dynamicImports ?? [])]) {
+      if (!Object.hasOwn(manifest, dependency)) throw new Error(`Missing frontend chunk: ${dependency}`);
+    }
+    for (const asset of [chunk.file, ...(chunk.css ?? []), ...(chunk.assets ?? [])]) assets.add(asset);
   }
   for (const asset of assets) {
-    if (asset === '/index.html') continue;
-    if (!/^\/static\/(?:js\/[\w-]+\.[a-f0-9]+(?:\.chunk)?\.js|css\/[\w-]+\.[a-f0-9]+\.css|media\/[\w-]+\.[a-f0-9]+\.woff2)$/.test(asset)) {
-      throw new Error('Unexpected frontend asset. Build with GENERATE_SOURCEMAP=false and review the asset list.');
+    if (typeof asset !== 'string' || !/^static\/[\w-]+-[\w-]{8}\.(?:js|css|woff2)$/.test(asset)) {
+      throw new Error(`Unexpected frontend asset: ${asset}`);
     }
   }
-  const filesToShip = assets.map(asset => `frontend/build${asset}`);
-  for (const file of filesToShip.slice()) {
-    if (file.endsWith('.js') && fs.existsSync(path.join(root, `${file}.LICENSE.txt`))) filesToShip.push(`${file}.LICENSE.txt`);
+  if (!input('frontend/build/index.html').includes(`src="/${entry.file}"`)) {
+    throw new Error('Frontend HTML does not reference the manifest entrypoint');
   }
-  return [...filesToShip, 'frontend/build/asset-manifest.json', 'frontend/build/favicon.ico', 'frontend/build/robots.txt'];
+  return [...Array.from(assets, asset => `frontend/build/${asset}`), manifestPath, 'frontend/build/index.html',
+    'frontend/build/browser-licenses.md', 'frontend/build/favicon.ico', 'frontend/build/robots.txt'];
 }
 
 function releaseFiles() {
@@ -46,7 +52,9 @@ function releaseFiles() {
     ...simulationModules.map(name => `backend/dist/simulation/${name}.js`),
     'shared/dist/types.js', 'shared/dist/teamOperations.js', ...browserFiles(),
     'backend/package.json', 'backend/package-lock.json', 'shared/package.json', 'shared/package-lock.json',
-    'README.md', 'ARCHITECTURE.md', 'docs/BETA_1_0.md', 'docs/BETA_RC2_VALIDATION.md', 'docs/BETA_RC3_SECURITY.md',
+    'LICENSE', 'README.md', 'SECURITY.md', 'ARCHITECTURE.md', 'TASKS.md', 'CURRENT_HANDOFF.md',
+    'docs/PRIVATE_DEPLOYMENT.md', 'docs/archive/README_DEVELOPMENT_HISTORY.md', 'docs/archive/EARLY_FOUNDATION_HANDOFF.md',
+    'docs/guides/03_VIRTUAL_LINUX_AND_CLI.md', 'frontend/README.md', 'frontend/THIRD_PARTY_NOTICES.md', 'docs/BETA_1_0.md', 'docs/BETA_RC2_VALIDATION.md', 'docs/BETA_RC3_SECURITY.md',
     'docs/PERSISTENCE.md', 'docs/CVE_CATALOG.md', 'docs/DEVELOPMENT_DIRECTION.md', 'docs/GAME_DESIGN.md',
     'docs/OPERATIONAL_SCENARIO.md', 'frontend/src/fonts/Inter-OFL.txt', 'frontend/src/fonts/JetBrainsMono-OFL.txt'];
   return [...new Set(names)].sort();

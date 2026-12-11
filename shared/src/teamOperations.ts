@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const operationId = z.string().regex(/^[0-9a-f]{32}$/);
 export const operationTeam = z.enum(['red', 'blue']);
-const person = z.string().uuid();
+const person = z.guid();
 const device = z.string().min(1).max(32);
 const time = z.number().int().nonnegative().max(8.64e15);
 const revision = z.number().int().positive().safe();

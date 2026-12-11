@@ -25,6 +25,10 @@ const scoringLabels = {
   'competition-v4': 'Competition v4',
   'competition-v5': 'Competition v5',
   'competition-v6': 'Competition v6',
+  'competition-v7': 'Competition v7',
+  'competition-v8': 'Competition v8',
+  'competition-v9': 'Competition v9',
+  'competition-v10': 'Competition v10',
 };
 
 function randomHex(bytes: number) {
@@ -230,6 +234,7 @@ function Room({ lobby, snapshot, openHistory }: {
         <div><dt>Owner</dt><dd>{owner?.name ?? 'Guest ' + ownerPlayerId.slice(0, 8)}</dd></div>
         <div><dt>Difficulty</dt><dd>{difficultyLabels[settings.difficulty]}</dd></div>
         {settings.maintenanceProfile === 'kernel' && <div><dt>Scenario</dt><dd>Small Business Portal · Kernel Maintenance</dd></div>}
+        {settings.scenario === 'portal-access-v1' && <div><dt>Scenario</dt><dd>Small Business Portal · Stateful Access</dd></div>}
         {settings.scenario === 'corporate-enterprise' && <div><dt>Scenario</dt><dd>Corporate Enterprise</dd></div>}
         {settings.scenario === 'e-commerce' && <div><dt>Scenario</dt><dd>E-commerce Infrastructure</dd></div>}
         <div><dt>Duration</dt><dd>{settings.durationMinutes} min</dd></div>
@@ -377,6 +382,8 @@ function MatchComparison({ matches }: { matches: MatchHistoryEntry[] }) {
     { label: 'Difficulty', values: matches.map(({ difficulty }) => difficultyLabels[difficulty]) },
     { label: 'Scoring', values: matches.map(({ scoringVersion }) =>
       scoringVersion ? scoringLabels[scoringVersion] : '—') },
+    { label: 'Outcome', values: matches.map(({ winner }) =>
+      winner === 'contested' ? 'Contested' : winner === 'tie' ? 'Tie' : `${roleLabels[winner]} wins`) },
     { label: 'Red score', values: matches.map(({ score }) => String(score.red)) },
     { label: 'Blue score', values: matches.map(({ score }) => String(score.blue)) },
     ...Array.from(rows.values()),
@@ -440,7 +447,7 @@ function MatchHistory({ lobby, returnToRoom }: { lobby: ReturnType<typeof useLob
               <p>{participants.map(({ name, role }) => `${name} (${roleLabels[role]})`).join(', ')}</p>
             </div>
             <div>
-              <p>Red {score.red} · Blue {score.blue} · {winner === 'tie' ? 'Tie' : `${roleLabels[winner]} wins`}</p>
+              <p>Red {score.red} · Blue {score.blue} · {winner === 'contested' ? 'Contested' : winner === 'tie' ? 'Tie' : `${roleLabels[winner]} wins`}</p>
               <button className="secondary" disabled={lobby.busy} onClick={() => lobby.readHistory(roomId, matchId)}>Open debrief</button>
               <label className="archive-compare"><input type="checkbox" checked={checked} disabled={!checked && selected.length === 2}
                 onChange={(event) => {

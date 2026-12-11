@@ -1,3 +1,5 @@
+> Historical planning material from the initial scaffold. See [development direction](../DEVELOPMENT_DIRECTION.md) and [current tasks](../../TASKS.md) for active work.
+
 # Network Siege — Development Queue
 
 **Instructions:** These are area-level targets, not proof of work completed. First inspect existing code and tests. Split the first unblocked area into small work items in `docs/TASKS.md` and put exactly one item `IN_PROGRESS` at a time. Update this table only from verified evidence.
