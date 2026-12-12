@@ -7,7 +7,7 @@
 <h1 align="center">Network Siege</h1>
 
 <p align="center">
-  A multiplayer red vs. blue team cybersecurity simulation.
+ Red vs. Blue team Cybersecurity Simulation
 </p>
 
 Network Siege is a multiplayer, browser-based Red Team versus Blue Team cybersecurity simulation. Players investigate security events, administer virtual Linux infrastructure, and make attacker and defender decisions while tracking service availability. The exercises teach networking, identity, security monitoring, and incident response in a fictional environment.
