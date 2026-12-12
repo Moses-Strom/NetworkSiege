@@ -90,10 +90,10 @@ Player commands run inside a bounded interpreter. They cannot execute arbitrary 
 
 ## Screenshots
 
-<img width="1483" height="1274" alt="image" src="https://github.com/user-attachments/assets/74ca25c2-0c16-4054-b3a5-da2aab0ad797" />
-<img width="1492" height="1113" alt="image" src="https://github.com/user-attachments/assets/9f74f44e-6fde-466f-a15b-521e1b706521" />
-<img width="1250" height="690" alt="image" src="https://github.com/user-attachments/assets/2498086c-91ae-4f0a-be20-76456c55fbce" />
-<img width="1254" height="682" alt="image" src="https://github.com/user-attachments/assets/110ca7f1-2edb-4a15-b435-ff3aa7028ed6" />
+<img width="1452" height="1259" alt="image" src="https://github.com/user-attachments/assets/b09c72df-290f-4982-a110-a880e2406cd9" />
+<img width="1456" height="971" alt="image" src="https://github.com/user-attachments/assets/9281c8a6-ef69-412b-97ba-5cadfe846c6b" />
+<img width="1255" height="689" alt="image" src="https://github.com/user-attachments/assets/cd176318-e287-4bff-b366-3a10859e82db" />
+<img width="1256" height="675" alt="image" src="https://github.com/user-attachments/assets/c4d2c47b-de0d-4b42-8669-1bbc7d8238e5" />
 
 ## License
 
