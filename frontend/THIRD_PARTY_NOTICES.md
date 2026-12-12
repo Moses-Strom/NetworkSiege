@@ -3,7 +3,7 @@
 - Inter is distributed under the [SIL Open Font License](src/fonts/Inter-OFL.txt).
 - JetBrains Mono is distributed under the [SIL Open Font License](src/fonts/JetBrainsMono-OFL.txt).
 - The Vite build generates `browser-licenses.md` for bundled dependencies.
-- The frontend retains starter material from [Create React App](https://github.com/react/create-react-app), including React artwork and the starter favicon. The upstream MIT notice applies to that material.
+- The frontend retains starter material from [Create React App](https://github.com/react/create-react-app). The upstream MIT notice applies to that material.
 
 ```text
 MIT License

@@ -481,7 +481,7 @@ export default function App() {
     <>
       <header className="site-header">
         <div className="header-inner">
-          <span className="brand"><img src="/favicon.ico" alt="" />Network Siege</span>
+          <span className="brand"><img src="/network-siege.svg" alt="" />Network Siege</span>
           <div className="connection">
             {historyAvailable && !workspaceVisible && <button className="secondary" disabled={lobby.busy}
               onClick={openHistory}>Match History</button>}

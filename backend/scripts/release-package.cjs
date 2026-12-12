@@ -44,7 +44,7 @@ function browserFiles() {
     throw new Error('Frontend HTML does not reference the manifest entrypoint');
   }
   return [...Array.from(assets, asset => `frontend/build/${asset}`), manifestPath, 'frontend/build/index.html',
-    'frontend/build/browser-licenses.md', 'frontend/build/favicon.ico', 'frontend/build/robots.txt'];
+    'frontend/build/browser-licenses.md', 'frontend/build/network-siege.svg', 'frontend/build/robots.txt'];
 }
 
 function releaseFiles() {
