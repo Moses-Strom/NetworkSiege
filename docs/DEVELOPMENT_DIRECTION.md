@@ -112,3 +112,27 @@ Use marker 2 for new standard rounds. Keep v8 and v9 checkpoints and archive adj
 ## Development workflow
 
 Follow [AGENTS.md](../AGENTS.md). Give each task bounded target files, expected behavior, negative cases, and acceptance tests. Keep architecture/security/integration decisions with Codex; use the local model for narrow implementations. Verify source, tests, and builds before marking work complete, and exercise real-client flows at milestones. Defer gameplay expansion until the multiplayer foundation works.
+
+### Persistence integration tests
+
+Run the [persistence suite](../backend/src/persistence.test.ts) from the repository root. The npm pretest step rebuilds the shared package. A direct Jest invocation requires a current shared build.
+
+```sh
+npm --prefix backend test -- --runInBand --runTestsByPath src/persistence.test.ts --verbose --detectOpenHandles --json --outputFile=persistence-results.tmp
+```
+
+The suite compiles the current backend source once into a new `backend/.persistence-build-*` directory. Every child runs the emitted entry in that directory. Existing output in `backend/dist` and earlier test directories is outside that launch path. Each test uses its own temporary database and real loopback clients. Restarts, lock contention, recovery, and injected process kills still run against separate backend processes.
+
+On Windows with Node.js 26.13.1 and npm 11.20.0, one serial run per version measured **228.54 s before and 173.22 s after**, a 24.2% wall-time reduction including npm and the shared build. Jest reported 221.15 s and 164.27 s. All 43 tests passed, both commands exited 0, and Jest reported no open handles. A separate four-case instrumented sample measured nine successful child startups per version. Median time to the first SQLite open fell from 2.46 s to 0.90 s. SQLite integrity checks took at most 5.5 ms in the sample. The local shared and backend builds passed. The full serial backend run passed 396 tests across 28 suites.
+
+Windows fault injection confirmed that Jest removes the compilation directory after a failed compiler run with partial output and after a backend startup failure. A forced stop of Jest immediately after compilation bypassed teardown and left that run's build directory. Once the interrupted run has stopped, its specific generated directory can be removed. A test with an older generated directory present verified that a subsequent run launches its own fresh output and removes it at teardown. Linux compatibility was reviewed in source. The harness uses Node's native path and filesystem APIs, invokes executables with argument arrays, and retains the existing process and IPC controls. Execution was verified on Windows only.
+
+#### Strict TypeScript diagnostics in the persistence suite
+
+The production backend config excludes test files. A test-file-only strict check used the backend compiler options and in-memory imports of the installed Jest globals for both the baseline and the current file. It found the same 20 diagnostics in each version. The locations below are in the current file.
+
+| Count and code | Lines | Root cause and impact |
+| --- | --- | --- |
+| 5 × TS2345 | 988, 1153, 1332, 1411, 1552 | `it.each` infers a union of readonly fixture tuples from `as const`. The callback's positional parameters are checked as a mutable tuple. These diagnostics prevent strict compilation of the parameterized test declarations. Jest executes the scenario rows. |
+| 14 × TS2345 | 1202, 1204, 1206, 1207, 1208, 1210, 1216, 1223, 1224, 1232, 1234, 1236, 1259, 1260 | In the identity-progression test, the helpers infer their default device parameter from `source` as `web-01 \| internal-01`. Callers also use scenario targets `orders-01` and `directory-01`. The inferred signature rejects valid fixture devices at compile time, and the real-client cases exercise those devices at runtime. |
+| 1 × TS2339 | 1704 | `runArchiveMaintenance` has an inferred return union covering several archive commands. Passing a prune argument array does not narrow the return type to the preview result, so TypeScript cannot establish that `preview.confirmation` exists. The test verifies the preview and uses its confirmation in the real prune flow. |

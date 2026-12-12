@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -21,12 +21,27 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 type Credentials = { credential: string; playerId: string };
 type Player = Credentials & { socket: Socket };
 const clients = new Set<Socket>();
+let buildDirectory: string | undefined;
 let directory: string;
 let database: string;
 let clock: string;
 let preload: string;
 let failWrite: string;
 let running: ReturnType<typeof launch> | undefined;
+
+beforeAll(() => {
+  const backendDirectory = path.resolve(__dirname, '..');
+  // Keep the output next to src so relative imports resolve as they do in dist.
+  buildDirectory = mkdtempSync(path.join(backendDirectory, '.persistence-build-'));
+  execFileSync(process.execPath, [
+    require.resolve('typescript/bin/tsc'), '--project', path.join(backendDirectory, 'tsconfig.json'),
+    '--outDir', buildDirectory, '--noCheck', '--declaration', 'false', '--declarationMap', 'false',
+  ], { stdio: 'inherit', timeout: 30_000 });
+}, 35_000);
+
+afterAll(() => {
+  if (buildDirectory) rmSync(buildDirectory, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   directory = mkdtempSync(path.join(tmpdir(), 'siege-recovery-'));
@@ -74,7 +89,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await kill();
-  rmSync(directory, { recursive: true, force: true });
+  if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
 function time(elapsed: number) {
@@ -82,8 +97,9 @@ function time(elapsed: number) {
 }
 
 function launch(overrides: NodeJS.ProcessEnv = {}) {
+  if (!buildDirectory) throw new Error('Persistence test backend was not built');
   const child = spawn(process.execPath, [
-    '-r', preload, '-r', require.resolve('ts-node/register/transpile-only'), path.join(__dirname, 'index.ts'),
+    '--enable-source-maps', '-r', preload, path.join(buildDirectory, 'index.js'),
   ], {
     env: { ...process.env, SIEGE_HOST: '127.0.0.1', SIEGE_MODE: 'development',
       SIEGE_INVITES_FILE: undefined, SIEGE_PRIVATE_ORIGIN: undefined, PORT: '0', SIEGE_DB_PATH: database,
